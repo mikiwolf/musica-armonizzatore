@@ -321,6 +321,34 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             ), patch("music_harmonizer.pygame.mixer.quit"):
                 app.close()
 
+    def test_space_starts_or_stops_playback(self):
+        app = self.make_app_without_tk()
+        app.audio_available = True
+        app.play_sequencer = Mock()
+        app.ferma_riproduzione = Mock()
+        app.sequencer_status = Mock()
+        event = SimpleNamespace(widget=Mock())
+        event.widget.winfo_class.return_value = "Canvas"
+
+        with patch("music_harmonizer.pygame.mixer.music.get_busy", side_effect=[False, True]):
+            self.assertEqual(app.toggle_sequencer_playback(event), "break")
+            self.assertEqual(app.toggle_sequencer_playback(event), "break")
+
+        app.play_sequencer.assert_called_once_with()
+        app.ferma_riproduzione.assert_called_once_with()
+
+    def test_space_preserves_text_input_and_button_activation(self):
+        app = self.make_app_without_tk()
+        app.play_sequencer = Mock()
+        app.ferma_riproduzione = Mock()
+        event = SimpleNamespace(widget=Mock())
+        for widget_class in ("TEntry", "Text", "TSpinbox", "TCombobox", "TButton"):
+            with self.subTest(widget_class=widget_class):
+                event.widget.winfo_class.return_value = widget_class
+                self.assertIsNone(app.toggle_sequencer_playback(event))
+        app.play_sequencer.assert_not_called()
+        app.ferma_riproduzione.assert_not_called()
+
     def test_sequencer_ui_applies_custom_scale_and_paginates_progression(self):
         root = tk.Tk()
         root.withdraw()

@@ -127,6 +127,7 @@ class MusicHarmonizerApp:
         self.frame_sequencer = ttk.Frame(self.notebook)
         self.notebook.add(self.frame_sequencer, text="🎼 Sequencer")
         self.setup_tab_sequencer()
+        self.root.bind("<space>", self.toggle_sequencer_playback, add="+")
         
         self.audio_available = True
         self.audio_error = ""
@@ -2282,6 +2283,21 @@ class MusicHarmonizerApp:
             "Melodia": melody_metadata,
         }
         return midi
+
+    def toggle_sequencer_playback(self, event):
+        # Let inputs and controls keep their normal Space key behavior.
+        if event.widget.winfo_class() in {
+            "Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox",
+            "Button", "TButton", "Radiobutton", "TRadiobutton", "Checkbutton", "TCheckbutton",
+        }:
+            return None
+
+        if self.audio_available and pygame.mixer.music.get_busy():
+            self.ferma_riproduzione()
+            self.sequencer_status.config(text="Riproduzione fermata")
+        else:
+            self.play_sequencer()
+        return "break"
 
     def play_sequencer(self):
         try:
