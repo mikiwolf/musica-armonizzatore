@@ -321,6 +321,37 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             ), patch("music_harmonizer.pygame.mixer.quit"):
                 app.close()
 
+    def test_new_scale_presets_are_selectable_and_export_harmonized_midi(self):
+        root = tk.Tk()
+        root.withdraw()
+        with patch("music_harmonizer.pygame.mixer.init", side_effect=RuntimeError):
+            app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            def radio_values(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, music_harmonizer.ttk.Radiobutton):
+                        yield child.cget("value")
+                    yield from radio_values(child)
+
+            available_presets = set(radio_values(app.frame_predefinite))
+            presets = {
+                "toni_interi": [0, 2, 4, 6, 8, 10, 12],
+                "hirajoshi": [0, 2, 3, 7, 8, 12],
+                "prometeo": [0, 2, 4, 6, 9, 10, 12],
+                "double_harmonic_maggiore": [0, 1, 4, 5, 7, 8, 11, 12],
+            }
+            for preset, intervals in presets.items():
+                with self.subTest(preset=preset):
+                    self.assertIn(preset, available_presets)
+                    self.assertEqual(app.get_sequencer_scale_intervals(preset), intervals)
+                    scale = app.get_scale_da_note("C", intervals)
+                    filename = app.genera_midi("C", scale, preset, 90, "terze", voices=3)
+                    midi = music_harmonizer.MidiFile(filename)
+                    note_ons = [message for message in midi.tracks[0] if message.type == "note_on"]
+                    self.assertEqual(len(note_ons), len(intervals) * 3)
+        finally:
+            app.close()
+
     def test_sequencer_ui_applies_custom_scale_and_paginates_progression(self):
         root = tk.Tk()
         root.withdraw()
