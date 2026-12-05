@@ -12,6 +12,63 @@ import music_harmonizer
 import pitch_timing
 
 
+def test_compute_progressive_durations_ms_supports_1_5_and_24_steps():
+    assert pitch_timing.compute_progressive_durations_ms(1) == [1.0]
+    five_steps = pitch_timing.compute_progressive_durations_ms(5)
+    twenty_four_steps = pitch_timing.compute_progressive_durations_ms(24)
+
+    assert five_steps[0] == 1.0
+    assert five_steps[-1] == 1.0 / 16.0
+    assert len(twenty_four_steps) == 24
+    assert twenty_four_steps[0] == 1.0
+    assert twenty_four_steps[-1] == 1.0 / 16.0
+
+
+def test_compute_progressive_durations_ms_is_geometric_and_decreasing():
+    durations = pitch_timing.compute_progressive_durations_ms(
+        5,
+        base_duration_ms=800.0,
+        target_ratio=1.0 / 16.0,
+    )
+    ratios = [durations[index + 1] / durations[index] for index in range(4)]
+
+    assert all(later < earlier for earlier, later in zip(durations, durations[1:]))
+    assert all(
+        abs(ratio - ratios[0]) < 1e-12
+        for ratio in ratios[1:]
+    )
+    assert durations[0] == 800.0
+    assert durations[-1] == 50.0
+
+
+def test_compute_progressive_durations_ms_rejects_invalid_values():
+    invalid_calls = (
+        lambda: pitch_timing.compute_progressive_durations_ms(0),
+        lambda: pitch_timing.compute_progressive_durations_ms(25),
+        lambda: pitch_timing.compute_progressive_durations_ms(True),
+        lambda: pitch_timing.compute_progressive_durations_ms(1.5),
+        lambda: pitch_timing.compute_progressive_durations_ms("5"),
+        lambda: pitch_timing.compute_progressive_durations_ms(
+            5, base_duration_ms=0,
+        ),
+        lambda: pitch_timing.compute_progressive_durations_ms(
+            5, target_ratio=0.01,
+        ),
+        lambda: pitch_timing.compute_progressive_durations_ms(
+            5, target_ratio=1.1,
+        ),
+        lambda: pitch_timing.compute_progressive_durations_ms(
+            5, target_ratio=True,
+        ),
+    )
+    for calculate in invalid_calls:
+        try:
+            calculate()
+        except ValueError:
+            continue
+        raise AssertionError("Invalid progressive timing input was accepted")
+
+
 class PitchTimingTests(unittest.TestCase):
     def test_reference_points_match_equal_tempered_octaves(self):
         self.assertTrue(pitch_timing.validate_pitch_timing_reference_points())

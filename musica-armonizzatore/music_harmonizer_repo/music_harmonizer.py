@@ -12,7 +12,7 @@ import tempfile
 import math
 from fractions import Fraction
 from mido import Message, MidiFile, MidiTrack, MetaMessage, bpm2tempo
-from pitch_timing import calculate_pitch_timing
+from pitch_timing import calculate_pitch_timing, compute_progressive_durations_ms
 
 
 SEQUENCER_RUBATO_TARGETS = ("1/2", "1/4", "1/8", "1/16")
@@ -564,7 +564,7 @@ class MusicHarmonizerApp:
         self.sequencer_rubato_degrees_var = tk.StringVar(value="8")
         ttk.Spinbox(
             rubato_controls,
-            from_=2,
+            from_=1,
             to=24,
             textvariable=self.sequencer_rubato_degrees_var,
             width=3,
@@ -2216,8 +2216,8 @@ class MusicHarmonizerApp:
             if target not in SEQUENCER_RUBATO_TARGETS:
                 raise ValueError("Seleziona una durata target valida")
             degrees = int(self.sequencer_rubato_degrees_var.get())
-            if not 2 <= degrees <= 24:
-                raise ValueError("Il numero di gradi deve essere compreso tra 2 e 24")
+            if not 1 <= degrees <= 24:
+                raise ValueError("Il numero di gradi deve essere compreso tra 1 e 24")
             scale = self.get_sequencer_scale()
             bpm = calculate_pitch_timing(midi_note=scale[0])["bpm"]
             if not 40 <= bpm <= 200:
@@ -2254,8 +2254,18 @@ class MusicHarmonizerApp:
             key=lambda index: abs(scale[index] - pitch_in_octave),
         )
         degree_position = max(0, octave * degrees_per_octave + scale_index)
-        progress = min(1.0, degree_position / (degrees - 1))
-        return target_ratio**progress
+        base_duration_ms = calculate_pitch_timing(
+            midi_note=scale[0]
+        )["suddivisioni_ms"]["1/4"]
+        progressive_durations = compute_progressive_durations_ms(
+            degrees,
+            base_duration_ms=base_duration_ms,
+            target_ratio=target_ratio,
+        )
+        return (
+            progressive_durations[min(degree_position, degrees - 1)]
+            / base_duration_ms
+        )
 
     def build_sequencer_midi(
         self,

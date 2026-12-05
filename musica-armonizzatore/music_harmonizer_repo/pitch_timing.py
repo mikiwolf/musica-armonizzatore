@@ -4,6 +4,11 @@ import math
 from numbers import Real
 from typing import TypedDict
 
+_A4_MIDI_NOTE = 69
+_A4_FREQUENCY_HZ = 440.0
+_A4_BPM = 100.3
+_MAX_PROGRESSIVE_STEPS = 24
+
 
 class PitchTimingResult(TypedDict):
     nota_midi: int
@@ -41,15 +46,16 @@ def calculate_pitch_timing(
     semitones_offset: Real | None = None,
     *,
     midi_note: int | None = None,
-    ref_hz: Real = 440.0,
-    ref_bpm: Real = 100.3,
+    ref_hz: Real = _A4_FREQUENCY_HZ,
+    ref_bpm: Real = _A4_BPM,
     beats_without_realign: int = 1,
 ) -> PitchTimingResult:
     """Return frequency, tempo, subdivisions, and drift for a MIDI pitch.
 
-    Provide either a semitone offset from A4 (MIDI 69) or an absolute MIDI
-    note. ``beats_without_realign`` controls how many master beats accumulate
-    the single-beat timing offset.
+    Provide either a semitone offset from A4 (MIDI 69, 440 Hz, 100.3 BPM) or
+    an absolute MIDI note. Tempo and frequency use ``2 ** (offset / 12.0)``.
+    ``beats_without_realign`` controls how many master beats accumulate the
+    single-beat timing offset.
     """
     if (semitones_offset is None) == (midi_note is None):
         raise ValueError("Specificare un solo valore tra semitones_offset e midi_note")
@@ -59,7 +65,7 @@ def calculate_pitch_timing(
             raise ValueError("midi_note deve essere un numero MIDI intero")
         if not 0 <= midi_note <= 127:
             raise ValueError("midi_note deve essere compreso tra 0 e 127")
-        offset = float(midi_note - 69)
+        offset = float(midi_note - _A4_MIDI_NOTE)
     else:
         if isinstance(semitones_offset, bool) or not isinstance(semitones_offset, Real):
             raise ValueError("semitones_offset deve essere un numero reale")
@@ -69,7 +75,7 @@ def calculate_pitch_timing(
             raise ValueError("semitones_offset deve essere finito") from exc
         if not math.isfinite(offset):
             raise ValueError("semitones_offset deve essere finito")
-        note_number = 69.0 + offset
+        note_number = float(_A4_MIDI_NOTE) + offset
         if not note_number.is_integer() or not 0 <= note_number <= 127:
             raise ValueError("L'offset deve corrispondere a una nota MIDI intera tra 0 e 127")
         midi_note = int(note_number)
@@ -126,6 +132,35 @@ def calculate_pitch_timing(
         "offset_singolo_ms": offset_ms,
         "deriva_totale_ms": drift_ms,
     }
+
+
+def compute_progressive_durations_ms(
+    active_steps: int,
+    *,
+    base_duration_ms: Real = 1.0,
+    target_ratio: Real = 1.0 / 16.0,
+) -> list[float]:
+    """Return exponentially scaled durations from the base to the target.
+
+    ``active_steps`` counts scale degrees from 1 through 24. A single active
+    step remains at the base duration because there is no interval to scale.
+    """
+    if (
+        isinstance(active_steps, bool)
+        or not isinstance(active_steps, int)
+        or not 1 <= active_steps <= _MAX_PROGRESSIVE_STEPS
+    ):
+        raise ValueError("active_steps deve essere un intero compreso tra 1 e 24")
+    base_duration = _positive_finite(base_duration_ms, "base_duration_ms")
+    ratio = _positive_finite(target_ratio, "target_ratio")
+    if ratio < 1.0 / 16.0 or ratio > 1.0:
+        raise ValueError("target_ratio deve essere compreso tra 1/16 e 1")
+    if active_steps == 1:
+        return [base_duration]
+    return [
+        base_duration * ratio ** (step / (active_steps - 1))
+        for step in range(active_steps)
+    ]
 
 
 def validate_pitch_timing_reference_points() -> bool:
