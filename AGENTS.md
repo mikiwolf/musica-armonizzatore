@@ -11,6 +11,7 @@
 - `musica-armonizzatore/music_harmonizer_repo/tests/test_music_harmonizer.py` — test unitari di app e calcoli musicali.
 - `musica-armonizzatore/music_harmonizer_repo/requirements.txt` — dipendenze runtime (`pygame`, `mido`).
 - `musica-armonizzatore/music_harmonizer_repo/README.md` — requisiti, uso e istruzioni di distribuzione.
+- `musica-armonizzatore/music_harmonizer_repo/README.en.md` — English project overview, setup, MIDI workflow, and contribution guide.
 - `.vscode/launch.json` — configurazione VS Code per avviare l'app.
 
 ## Comandi rapidi
