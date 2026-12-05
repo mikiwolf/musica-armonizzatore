@@ -1147,6 +1147,39 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             21,
         )
 
+    def test_sequencer_midi_exports_eight_chords_in_one_bar(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 4
+        app.sequencer_steps_per_bar = 16
+        app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
+        chord_slots = [
+            [(slot % 7, "1/8", "Nessuna") for slot in range(8)],
+            [(4, "1/1", "Nessuna")] + [None] * 7,
+            [(5, "1/1", "Nessuna")] + [None] * 7,
+            [(3, "1/1", "Nessuna")] + [None] * 7,
+        ]
+
+        app.build_sequencer_midi(
+            "C",
+            "maggiore",
+            100,
+            [0, 4, 5, 3],
+            set(),
+            chord_slots=chord_slots,
+        )
+
+        first_bar = [
+            item
+            for item in app.sequencer_channel_metadata["Accordi"]
+            if item["bar"] == 1
+        ]
+        self.assertEqual(len(first_bar), 8)
+        self.assertEqual([item["slot"] for item in first_bar], list(range(1, 9)))
+        self.assertEqual([item["duration_ticks"] for item in first_bar], [240] * 8)
+        self.assertEqual(sum(item["duration_ticks"] for item in first_bar), 480 * 4)
+
     def test_sequencer_midi_rejects_overlong_multi_chord_bar(self):
         app = self.make_app_without_tk()
         app.C = 60
@@ -1237,21 +1270,126 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             app.TPB * 4,
         )
 
-    def test_sequencer_exposes_per_bar_chord_duration_and_pause_controls(self):
+    def test_sequencer_text_progression_distributes_bar_in_sixteenth_steps(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value=(
+                    "1(1 2 3 4 5 6 7 1) 2(5 6) 8(4 3 4) 9()"
+                ),
+            ):
+                app.enter_sequencer_text_progression()
+
+            progression = app.get_sequencer_chord_slots()
+            self.assertEqual(
+                [slot[0] for slot in progression[0]],
+                [0, 1, 2, 3, 4, 5, 6, 0],
+            )
+            self.assertEqual(
+                [slot[1] for slot in progression[0]],
+                ["1/8"] * 8,
+            )
+            self.assertEqual(
+                [
+                    combo.get().split(" - ", 1)[0]
+                    for combo in (
+                        app.sequencer_chord_slot_combos[slot][0]
+                        for slot in range(8)
+                    )
+                ],
+                ["1", "2", "3", "4", "5", "6", "7", "1"],
+            )
+            for slot in range(8):
+                self.assertTrue(
+                    app.sequencer_canvas.find_withtag(f"chord_slot_0_{slot}")
+                )
+            self.assertEqual(
+                [slot[0] for slot in progression[1][:2]],
+                [4, 5],
+            )
+            self.assertEqual(
+                [slot[1] for slot in progression[1][:2]],
+                ["1/2", "1/2"],
+            )
+            self.assertEqual(
+                [slot[0] for slot in progression[7][:3]],
+                [3, 2, 3],
+            )
+            self.assertEqual(
+                [slot[1] for slot in progression[7][:3]],
+                ["3/8", "5/16", "5/16"],
+            )
+            self.assertTrue(all(slot is None for slot in progression[8]))
+            self.assertEqual(
+                [slot[0] for slot in progression[2] if slot is not None],
+                [5],
+            )
+
+            app.build_sequencer_midi(
+                "C",
+                "maggiore",
+                100,
+                app.get_sequencer_chord_degrees(),
+                set(),
+                chord_slots=progression,
+            )
+            self.assertFalse(
+                any(
+                    item["bar"] == 9
+                    for item in app.sequencer_channel_metadata["Accordi"]
+                )
+            )
+            self.assertEqual(
+                len(
+                    [
+                        item
+                        for item in app.sequencer_channel_metadata["Accordi"]
+                        if item["bar"] == 1
+                    ]
+                ),
+                8,
+            )
+            self.assertIn("Importati 13 accordi in 4 battute", app.sequencer_status.cget("text"))
+            all_bars = " ".join(
+                f"{bar} (1)" for bar in range(1, app.sequencer_bars + 1)
+            )
+            self.assertEqual(
+                len(app.parse_sequencer_text_progression(all_bars)),
+                app.sequencer_bars,
+            )
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_sequencer_exposes_eight_per_bar_chord_duration_and_pause_controls(self):
         root = tk.Tk()
         root.withdraw()
         app = music_harmonizer.MusicHarmonizerApp(root)
         try:
             self.assertEqual(len(app.sequencer_chord_duration_vars), 32)
             self.assertEqual(len(app.sequencer_chord_pause_vars), 32)
-            self.assertEqual(len(app.sequencer_chord_slot_vars), 4)
+            self.assertEqual(
+                len(app.sequencer_chord_slot_vars),
+                music_harmonizer.SEQUENCER_MAX_CHORDS_PER_BAR,
+            )
             self.assertTrue(
                 all(len(slot_vars) == 32 for slot_vars in app.sequencer_chord_slot_vars)
             )
-            self.assertEqual(len(app.sequencer_chord_slot_combos), 4)
+            self.assertEqual(
+                len(app.sequencer_chord_slot_combos),
+                music_harmonizer.SEQUENCER_MAX_CHORDS_PER_BAR,
+            )
             self.assertTrue(
                 all(len(combos) == 4 for combos in app.sequencer_chord_slot_combos)
             )
+            eighth_slot_frame = app.sequencer_chord_slot_combos[4][0].master
+            self.assertEqual(int(eighth_slot_frame.grid_info()["row"]), 1)
+            self.assertEqual(int(eighth_slot_frame.grid_info()["column"]), 1)
             self.assertEqual(app.sequencer_chord_slot_vars[1][0].get(), "—")
             self.assertEqual(len(app.sequencer_chord_duration_combos), 4)
             self.assertEqual(len(app.sequencer_chord_pause_combos), 4)

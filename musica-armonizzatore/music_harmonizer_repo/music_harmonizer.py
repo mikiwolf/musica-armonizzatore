@@ -3,7 +3,7 @@
 
 import tkinter as tk
 import tkinter.ttk as ttk
-from tkinter import messagebox, filedialog
+from tkinter import messagebox, filedialog, simpledialog
 import pygame
 import re
 import shutil
@@ -44,7 +44,7 @@ SEQUENCER_CHORD_PAUSES = {
     "1/4": 1.0,
     "1/2": 2.0,
 }
-SEQUENCER_MAX_CHORDS_PER_BAR = 4
+SEQUENCER_MAX_CHORDS_PER_BAR = 8
 
 
 class MusicHarmonizerApp:
@@ -578,6 +578,11 @@ class MusicHarmonizerApp:
             text="Applica qui",
             command=self.apply_sequencer_harmonic_preset_here,
         ).pack(side=tk.LEFT, padx=3)
+        ttk.Button(
+            preset_controls,
+            text="Inserisci progressione (testo)",
+            command=self.enter_sequencer_text_progression,
+        ).pack(side=tk.LEFT, padx=3)
         ttk.Label(
             preset_controls,
             text="Un solo giro; le altre battute restano invariate.",
@@ -844,24 +849,36 @@ class MusicHarmonizerApp:
         ]
         headings = ttk.Frame(self.sequencer_progression_page)
         headings.pack(fill=tk.X, pady=(0, 1))
-        ttk.Label(headings, text="Battuta", width=10).grid(row=0, column=0, sticky="w")
+        slots_per_row = (SEQUENCER_MAX_CHORDS_PER_BAR + 1) // 2
+        slot_rows = (SEQUENCER_MAX_CHORDS_PER_BAR + slots_per_row - 1) // slots_per_row
+        ttk.Label(headings, text="Battuta", width=10).grid(
+            row=0, column=0, sticky="nw", rowspan=slot_rows
+        )
         for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
             ttk.Label(
                 headings,
                 text=f"Accordo {slot + 1} · durata · pausa",
-            ).grid(row=0, column=slot + 1, sticky="w", padx=(0, 8))
+            ).grid(
+                row=slot // slots_per_row,
+                column=slot % slots_per_row + 1,
+                sticky="w",
+                padx=(0, 8),
+            )
         for bar in range(first_bar, last_bar):
             row = ttk.Frame(self.sequencer_progression_page)
             row.pack(fill=tk.X, pady=1)
             ttk.Label(row, text=f"Battuta {bar + 1}:", width=10).grid(
-                row=0, column=0, sticky="w", padx=(2, 4)
+                row=0, column=0, sticky="nw", padx=(2, 4), rowspan=slot_rows
             )
             for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
                 slot_frame = ttk.Frame(row)
-                slot_frame.grid(row=0, column=slot + 1, sticky="w", padx=(0, 8))
-                combo_values = self.get_sequencer_chord_options()
-                if slot:
-                    combo_values = ("—",) + combo_values
+                slot_frame.grid(
+                    row=slot // slots_per_row,
+                    column=slot % slots_per_row + 1,
+                    sticky="w",
+                    padx=(0, 8),
+                )
+                combo_values = ("—",) + self.get_sequencer_chord_options()
                 combo = ttk.Combobox(
                     slot_frame,
                     textvariable=self.sequencer_chord_slot_vars[slot][bar],
@@ -930,7 +947,7 @@ class MusicHarmonizerApp:
                 elapsed_steps = 0
                 for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
                     chord_var = self.sequencer_chord_slot_vars[slot][bar]
-                    if slot and not re.match(r"\s*\d+", chord_var.get()):
+                    if not re.match(r"\s*\d+", chord_var.get()):
                         continue
                     pause_steps, duration_steps = (
                         self.get_sequencer_chord_timing_steps(bar, slot)
@@ -1022,6 +1039,130 @@ class MusicHarmonizerApp:
             for degree, root in enumerate(scale[:-1])
         )
 
+    @staticmethod
+    def parse_sequencer_text_progression(value):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Inserisci almeno una battuta")
+
+        entries = list(re.finditer(r"(\d+)\s*\(\s*([^()]*)\s*\)", value))
+        if not entries:
+            raise ValueError("Usa il formato battuta(grado grado), per esempio 1(1 2)")
+
+        progression = []
+        seen_bars = set()
+        previous_end = 0
+        for match in entries:
+            separator = value[previous_end:match.start()]
+            if re.fullmatch(r"[\s;]*", separator) is None:
+                raise ValueError("Separa le battute con spazi o punti e virgola")
+            bar = int(match.group(1))
+            if bar in seen_bars:
+                raise ValueError(f"La battuta {bar} è indicata più di una volta")
+            seen_bars.add(bar)
+
+            chord_text = match.group(2).strip()
+            chord_tokens = re.split(r"[\s,]+", chord_text) if chord_text else []
+            if len(chord_tokens) > SEQUENCER_MAX_CHORDS_PER_BAR:
+                raise ValueError(
+                    f"La battuta {bar} supera il limite di "
+                    f"{SEQUENCER_MAX_CHORDS_PER_BAR} accordi"
+                )
+
+            degrees = []
+            for token in chord_tokens:
+                if not token.isdigit() or int(token) < 1:
+                    raise ValueError(f"Grado non valido «{token}» nella battuta {bar}")
+                degrees.append(int(token) - 1)
+            progression.append((bar, degrees))
+            previous_end = match.end()
+
+        if re.fullmatch(r"[\s;]*", value[previous_end:]) is None:
+            raise ValueError("Formato non valido; usa battuta(grado grado)")
+        return progression
+
+    def enter_sequencer_text_progression(self):
+        value = simpledialog.askstring(
+            "Progressione testuale",
+            "Inserisci fino a 32 battute, per esempio "
+            "1(1 2) 2(5 6) 8(4 3 4) 9(). "
+            "Massimo 8 accordi per battuta; () indica nessun accordo.",
+            parent=self.root,
+        )
+        if value is None:
+            return
+
+        try:
+            progression = self.parse_sequencer_text_progression(value)
+            scale_size = len(self.get_sequencer_scale()) - 1
+            for bar, degrees in progression:
+                if not 1 <= bar <= self.sequencer_bars:
+                    raise ValueError(
+                        f"La battuta deve essere compresa tra 1 e {self.sequencer_bars}"
+                    )
+                if len(degrees) > min(
+                    SEQUENCER_MAX_CHORDS_PER_BAR,
+                    self.sequencer_steps_per_bar,
+                ):
+                    raise ValueError(
+                        f"La battuta {bar} non contiene abbastanza sedicesimi "
+                        "per tutti gli accordi"
+                    )
+                if any(degree >= scale_size for degree in degrees):
+                    raise ValueError(
+                        f"Grado non disponibile nella scala selezionata "
+                        f"(battuta {bar})"
+                    )
+
+            for bar, degrees in progression:
+                bar_index = bar - 1
+                if not degrees:
+                    for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
+                        self.sequencer_chord_slot_vars[slot][bar_index].set("—")
+                        self.sequencer_chord_duration_slot_vars[slot][bar_index].set(
+                            "1/4"
+                        )
+                        self.sequencer_chord_pause_slot_vars[slot][bar_index].set(
+                            "Nessuna"
+                        )
+                    continue
+                base_steps, extra_steps = divmod(
+                    self.sequencer_steps_per_bar, len(degrees)
+                )
+                for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
+                    chord_var = self.sequencer_chord_slot_vars[slot][bar_index]
+                    duration_var = self.sequencer_chord_duration_slot_vars[slot][bar_index]
+                    pause_var = self.sequencer_chord_pause_slot_vars[slot][bar_index]
+                    if slot >= len(degrees):
+                        chord_var.set("—")
+                        duration_var.set("1/4")
+                        pause_var.set("Nessuna")
+                        continue
+
+                    chord_var.set(str(degrees[slot] + 1))
+                    duration_steps = base_steps + (slot < extra_steps)
+                    duration_var.set(
+                        self.format_sequencer_chord_steps(duration_steps)
+                    )
+                    pause_var.set("Nessuna")
+
+            self.sequencer_page = (progression[0][0] - 1) // self.sequencer_bars_per_page
+            self.render_sequencer_progression_page()
+            self.refresh_sequencer_chords()
+            self.validate_sequencer_chord_timing()
+            chord_count = sum(len(degrees) for _, degrees in progression)
+            self.sequencer_status.config(
+                text=(
+                    f"Importati {chord_count} accordi in "
+                    f"{len(progression)} battute"
+                ),
+                foreground="green",
+            )
+        except (ValueError, tk.TclError) as exc:
+            self.sequencer_status.config(
+                text=f"Progressione testuale non valida: {exc}",
+                foreground="red",
+            )
+
     def get_sequencer_open_voicing(self):
         variable = getattr(self, "sequencer_open_voicing_var", None)
         return bool(variable.get()) if variable is not None else False
@@ -1074,6 +1215,12 @@ class MusicHarmonizerApp:
         top = self.sequencer_chord_timeline_top
         step_width = self.sequencer_cell_width
         lane_bottom = top + self.sequencer_chord_timeline_height
+        chord_colors = (
+            ("#8fbd98", "#356b43", "#173a22"),
+            ("#a7c7e7", "#315b82", "#173a5d"),
+            ("#e6c27a", "#8a6720", "#5a4210"),
+            ("#c7a6d8", "#68417d", "#452b56"),
+        )
         try:
             _, denominator = self.get_sequencer_time_signature()
             main_beat_steps = 16 // denominator
@@ -1159,12 +1306,9 @@ class MusicHarmonizerApp:
                             tags=("chord_timeline",),
                         )
                     chord_name = chord_var.get().partition(" - ")[2] or chord_var.get()
-                    fill, outline, text_fill = (
-                        ("#8fbd98", "#356b43", "#173a22"),
-                        ("#a7c7e7", "#315b82", "#173a5d"),
-                        ("#e6c27a", "#8a6720", "#5a4210"),
-                        ("#c7a6d8", "#68417d", "#452b56"),
-                    )[slot]
+                    fill, outline, text_fill = chord_colors[
+                        slot % len(chord_colors)
+                    ]
                     tags = (
                         "chord_timeline",
                         "chord_block",
@@ -1474,7 +1618,11 @@ class MusicHarmonizerApp:
         degrees = []
         for index, chord_var in enumerate(self.sequencer_chord_vars):
             match = re.match(r"\s*(\d+)", chord_var.get())
-            degree = int(match.group(1)) - 1 if match else [0, 4, 5, 3][index]
+            degree = (
+                int(match.group(1)) - 1
+                if match
+                else [0, 4, 5, 3][index % 4]
+            )
             degrees.append(min(max(degree, 0), scale_size - 1))
         return degrees
 
@@ -1484,13 +1632,11 @@ class MusicHarmonizerApp:
         try:
             scale = self.get_sequencer_scale()
             scale_size = len(scale) - 1
-            for slot, chord_vars in enumerate(self.sequencer_chord_slot_vars):
+            for chord_vars in self.sequencer_chord_slot_vars:
                 for index, chord_var in enumerate(chord_vars):
                     match = re.match(r"\s*(\d+)", chord_var.get())
                     if match is None:
-                        if slot:
-                            continue
-                        degree = [0, 4, 5, 3][index]
+                        continue
                     else:
                         degree = int(match.group(1)) - 1
                     degree = min(max(degree, 0), scale_size - 1)
@@ -1504,8 +1650,8 @@ class MusicHarmonizerApp:
                     )
                     chord_var.set(f"{degree + 1} - {label}")
             options = self.get_sequencer_chord_options()
-            for slot, combos in enumerate(self.sequencer_chord_slot_combos):
-                values = options if slot == 0 else ("—",) + options
+            for combos in self.sequencer_chord_slot_combos:
+                values = ("—",) + options
                 for combo in combos:
                     combo.configure(values=values)
             self.redraw_sequencer_grid()
@@ -2051,10 +2197,6 @@ class MusicHarmonizerApp:
                         pause_steps / 4.0,
                         slot,
                     ))
-                if not bar_timings:
-                    raise ValueError(
-                        f"Battuta {bar}: seleziona almeno un accordo"
-                    )
                 chord_timings.append(bar_timings)
         loop_offset = (loop_bar - 1) * ticks_per_bar if loop_bar is not None else 0
         if loop_bar is not None:
@@ -3375,3 +3517,5 @@ if __name__ == "__main__":
         pass
     root.focus_force()
     root.mainloop()
+
+
