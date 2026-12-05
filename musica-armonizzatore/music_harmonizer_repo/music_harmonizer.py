@@ -12,8 +12,10 @@ import tempfile
 import math
 from fractions import Fraction
 from mido import Message, MidiFile, MidiTrack, MetaMessage, bpm2tempo
+from pitch_timing import calculate_pitch_timing
 
 
+SEQUENCER_RUBATO_TARGETS = ("1/2", "1/4", "1/8", "1/16")
 SEQUENCER_HARMONIC_PRESETS = {
     "Pop: I–V–vi–IV": (1, 5, 6, 4),
     "Pop minore: i–VI–III–VII": (1, 6, 3, 7),
@@ -45,6 +47,9 @@ SEQUENCER_CHORD_PAUSES = {
     "1/2": 2.0,
 }
 SEQUENCER_MAX_CHORDS_PER_BAR = 8
+SEQUENCER_MAX_NOTES_PER_BAR = 32
+SEQUENCER_MAX_MELODY_DEGREE = 24
+SEQUENCER_MAX_LOOP_BARS = 4
 
 
 class MusicHarmonizerApp:
@@ -161,10 +166,12 @@ class MusicHarmonizerApp:
     def setup_tab_predefinite(self):
         main_frame = ttk.Frame(self.frame_predefinite)
         main_frame.pack(fill=tk.BOTH, expand=True)
+        self.predefined_sections = ttk.Panedwindow(main_frame, orient=tk.VERTICAL)
+        self.predefined_sections.pack(fill=tk.BOTH, expand=True)
         
         # ===== RIGA 1: TONO =====
-        frame_tono = ttk.LabelFrame(main_frame, text="1. Tono", padding="5")
-        frame_tono.pack(fill=tk.X, pady=3)
+        frame_tono = ttk.LabelFrame(self.predefined_sections, text="1. Tono", padding="5")
+        self.predefined_sections.add(frame_tono, weight=1)
         
         ttk.Label(frame_tono, text="Base:").pack(side=tk.LEFT, padx=2)
         self.var_tono = tk.StringVar(value="C")
@@ -173,8 +180,8 @@ class MusicHarmonizerApp:
         combo_tono.pack(side=tk.LEFT, padx=2)
         
         # ===== RIGA 2: SCALA (2 colonne) =====
-        frame_scala = ttk.LabelFrame(main_frame, text="2. Scala", padding="5")
-        frame_scala.pack(fill=tk.BOTH, expand=True, pady=3)
+        frame_scala = ttk.LabelFrame(self.predefined_sections, text="2. Scala", padding="5")
+        self.predefined_sections.add(frame_scala, weight=4)
         
         self.var_scala = tk.StringVar(value="maggiore")
         
@@ -230,8 +237,10 @@ class MusicHarmonizerApp:
             button_frame.columnconfigure(c, weight=1)
         
         # ===== RIGA 3: ARMONIZZAZIONE =====
-        frame_armonizzazione = ttk.LabelFrame(main_frame, text="3. Armonizzazione", padding="5")
-        frame_armonizzazione.pack(fill=tk.X, pady=3)
+        frame_armonizzazione = ttk.LabelFrame(
+            self.predefined_sections, text="3. Armonizzazione", padding="5"
+        )
+        self.predefined_sections.add(frame_armonizzazione, weight=1)
         
         self.var_armonia = tk.StringVar(value="terze")
         
@@ -250,8 +259,8 @@ class MusicHarmonizerApp:
                            value=value).pack(side=tk.LEFT, padx=5)
         
         # ===== RIGA 4: BPM =====
-        frame_parametri = ttk.LabelFrame(main_frame, text="4. BPM", padding="5")
-        frame_parametri.pack(fill=tk.X, pady=3)
+        frame_parametri = ttk.LabelFrame(self.predefined_sections, text="4. BPM", padding="5")
+        self.predefined_sections.add(frame_parametri, weight=1)
         
         self.var_bpm = tk.StringVar(value="90")
         ttk.Spinbox(frame_parametri, from_=40, to=200, textvariable=self.var_bpm, 
@@ -278,15 +287,18 @@ class MusicHarmonizerApp:
     def setup_tab_note_musicali(self):
         main_frame = ttk.Frame(self.frame_personalizzate)
         main_frame.pack(fill=tk.BOTH, expand=True)
-        
-        top_frame = ttk.Frame(main_frame)
-        top_frame.pack(fill=tk.X, pady=3)
-        
-        bottom_frame = ttk.Frame(main_frame)
+        self.personal_sections = ttk.Panedwindow(main_frame, orient=tk.VERTICAL)
+        self.personal_sections.pack(fill=tk.BOTH, expand=True)
+        self.personal_input_sections = ttk.Panedwindow(
+            self.personal_sections, orient=tk.VERTICAL
+        )
+        top_frame = self.personal_input_sections
+        self.personal_sections.add(top_frame, weight=2)
+        bottom_frame = ttk.Frame(self.personal_sections)
         
         # ===== INFO =====
         info_frame = ttk.LabelFrame(top_frame, text="Istruzioni", padding="3")
-        info_frame.pack(fill=tk.X, pady=3)
+        top_frame.add(info_frame, weight=1)
         instructions = (
             "Scrivi la scala usando gradi diatonici: 1 2 3 4 5 6 7 8. "
             "Usa # per il diesis e b per il bemolle, ad esempio 3b o 4#. "
@@ -299,7 +311,7 @@ class MusicHarmonizerApp:
         
         # ===== INPUT NOTE =====
         frame_input = ttk.LabelFrame(top_frame, text="Scala", padding="3")
-        frame_input.pack(fill=tk.X, pady=3)
+        top_frame.add(frame_input, weight=1)
         
         ttk.Label(frame_input, text="Tono:").pack(side=tk.LEFT, padx=2)
         self.var_tono_pers = tk.StringVar(value="C")
@@ -312,7 +324,7 @@ class MusicHarmonizerApp:
         
         # ===== NOTE =====
         frame_note = ttk.LabelFrame(top_frame, text="Note", padding="3")
-        frame_note.pack(fill=tk.X, pady=3)
+        top_frame.add(frame_note, weight=1)
         
         self.text_note = tk.Text(frame_note, height=2, width=100)
         self.text_note.pack(pady=2, fill=tk.X)
@@ -320,7 +332,7 @@ class MusicHarmonizerApp:
         
         # ===== PRESETS =====
         frame_rapidi = ttk.LabelFrame(top_frame, text="Presets", padding="3")
-        frame_rapidi.pack(fill=tk.X, pady=3)
+        top_frame.add(frame_rapidi, weight=1)
         
         self.presets_note = {
             "Magg.": "1 2 3 4 5 6 7 8",
@@ -361,8 +373,13 @@ class MusicHarmonizerApp:
         self.text_analisi.pack(padx=4, pady=4, fill=tk.BOTH, expand=True)
         
         # ===== CONFIG =====
-        frame_config = ttk.LabelFrame(main_frame, text="Armonizzazione per ascolto e MIDI", padding="5")
-        frame_config.pack(fill=tk.X, pady=3)
+        frame_config = ttk.LabelFrame(
+            self.personal_sections,
+            text="Armonizzazione per ascolto e MIDI",
+            padding="5",
+        )
+        self.personal_sections.add(frame_config, weight=1)
+        self.personal_sections.add(bottom_frame, weight=3)
         
         ttk.Label(frame_config, text="Intervallo:").pack(side=tk.LEFT, padx=2)
         self.var_armonia_pers = tk.StringVar(value="terze")
@@ -392,7 +409,6 @@ class MusicHarmonizerApp:
         
         self.label_status_pers = ttk.Label(main_frame, text="Pronto...", foreground="blue", font=("Arial", 8))
         self.label_status_pers.pack(fill=tk.X, pady=3)
-        bottom_frame.pack(fill=tk.BOTH, expand=True, pady=3)
 
     def setup_tab_sequencer(self):
         self.sequencer_notes = set()
@@ -427,9 +443,15 @@ class MusicHarmonizerApp:
         self.sequencer_selection_current = None
         self.sequencer_clipboard = ()
         self.sequencer_paste_armed = False
+        self.sequencer_rubato_target_ratio = None
+        self.sequencer_rubato_degrees = None
 
-        controls = ttk.LabelFrame(self.frame_sequencer, text="Impostazioni", padding=5)
-        controls.pack(fill=tk.X, padx=6, pady=5)
+        self.sequencer_sections = ttk.Panedwindow(
+            self.frame_sequencer, orient=tk.VERTICAL
+        )
+        self.sequencer_sections.pack(fill=tk.BOTH, expand=True)
+        controls = ttk.LabelFrame(self.sequencer_sections, text="Impostazioni", padding=5)
+        self.sequencer_sections.add(controls, weight=1)
 
         ttk.Label(controls, text="Tonalità:").pack(side=tk.LEFT, padx=(0, 3))
         self.sequencer_key_var = tk.StringVar(value="C")
@@ -453,13 +475,14 @@ class MusicHarmonizerApp:
         ).pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Label(controls, text="BPM:").pack(side=tk.LEFT, padx=(0, 3))
-        self.sequencer_bpm_var = tk.StringVar(value="100")
+        self.sequencer_bpm_var = tk.StringVar(value="100.3")
         ttk.Spinbox(
             controls,
             from_=40,
             to=200,
+            increment=0.01,
             textvariable=self.sequencer_bpm_var,
-            width=5,
+            width=6,
         ).pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Label(controls, text="Metro:").pack(side=tk.LEFT, padx=(0, 3))
@@ -522,12 +545,42 @@ class MusicHarmonizerApp:
             side=tk.LEFT, padx=5
         )
 
+        rubato_controls = ttk.LabelFrame(
+            self.sequencer_sections, text="Timing rubato", padding=5
+        )
+        self.sequencer_sections.add(rubato_controls, weight=1)
+        ttk.Label(rubato_controls, text="Durata target:").pack(
+            side=tk.LEFT, padx=(0, 3)
+        )
+        self.sequencer_rubato_target_var = tk.StringVar(value="1/2")
+        ttk.Combobox(
+            rubato_controls,
+            textvariable=self.sequencer_rubato_target_var,
+            values=SEQUENCER_RUBATO_TARGETS,
+            state="readonly",
+            width=5,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(rubato_controls, text="Gradi:").pack(side=tk.LEFT, padx=(0, 3))
+        self.sequencer_rubato_degrees_var = tk.StringVar(value="8")
+        ttk.Spinbox(
+            rubato_controls,
+            from_=2,
+            to=24,
+            textvariable=self.sequencer_rubato_degrees_var,
+            width=3,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            rubato_controls,
+            text="Applica timing",
+            command=self.apply_sequencer_rubato,
+        ).pack(side=tk.LEFT)
+
         custom_scale = ttk.LabelFrame(
-            self.frame_sequencer,
+            self.sequencer_sections,
             text="Scala personale (gradi e alterazioni, per esempio: 1 2 3b 4 5 6b 7b 8)",
             padding=5,
         )
-        custom_scale.pack(fill=tk.X, padx=6, pady=3)
+        self.sequencer_sections.add(custom_scale, weight=1)
         self.sequencer_custom_scale_var = tk.StringVar(value="1 2 3 4 5 6 7 8")
         ttk.Entry(
             custom_scale,
@@ -541,11 +594,11 @@ class MusicHarmonizerApp:
         ).pack(side=tk.LEFT)
 
         progression = ttk.LabelFrame(
-            self.frame_sequencer,
+            self.sequencer_sections,
             text=f"Progressione (fino a {SEQUENCER_MAX_CHORDS_PER_BAR} accordi per battuta)",
             padding=5,
         )
-        progression.pack(fill=tk.X, padx=6, pady=4)
+        self.sequencer_sections.add(progression, weight=2)
         preset_controls = ttk.Frame(progression)
         preset_controls.pack(fill=tk.X, pady=(0, 4))
         ttk.Label(preset_controls, text="Giro armonico:").pack(side=tk.LEFT, padx=(2, 4))
@@ -661,7 +714,9 @@ class MusicHarmonizerApp:
         self.render_sequencer_progression_page()
         self.refresh_sequencer_chords()
 
-        grid_frame = ttk.Frame(self.frame_sequencer)
+        sequencer_work_area = ttk.Frame(self.sequencer_sections)
+        self.sequencer_sections.add(sequencer_work_area, weight=4)
+        grid_frame = ttk.Frame(sequencer_work_area)
         self.sequencer_grid_frame = grid_frame
         grid_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
         self.sequencer_canvas = tk.Canvas(grid_frame, background="white", highlightthickness=1)
@@ -690,11 +745,16 @@ class MusicHarmonizerApp:
         self.sequencer_canvas.bind("<Control-v>", self.arm_sequencer_paste)
         self.sequencer_canvas.bind("<Control-V>", self.arm_sequencer_paste)
 
-        actions = ttk.Frame(self.frame_sequencer)
+        actions = ttk.Frame(sequencer_work_area)
         self.sequencer_actions_frame = actions
         actions.pack(fill=tk.X, padx=6, pady=4, before=grid_frame)
         ttk.Button(actions, text="Copia", command=self.copy_sequencer_notes).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="Incolla", command=self.arm_sequencer_paste).pack(side=tk.LEFT, padx=2)
+        ttk.Button(
+            actions,
+            text="Note (testo)",
+            command=self.enter_sequencer_text_melody,
+        ).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="▶ Ascolta", command=self.play_sequencer).pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(
             actions,
@@ -709,6 +769,15 @@ class MusicHarmonizerApp:
             to=self.sequencer_bars,
             textvariable=self.sequencer_loop_bar_var,
             width=3,
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Label(actions, text="Battute loop:").pack(side=tk.LEFT, padx=(4, 2))
+        self.sequencer_loop_bars_var = tk.StringVar(value="1")
+        ttk.Combobox(
+            actions,
+            textvariable=self.sequencer_loop_bars_var,
+            values=tuple(str(count) for count in range(1, SEQUENCER_MAX_LOOP_BARS + 1)),
+            state="readonly",
+            width=2,
         ).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="⟳ Loop", command=self.loop_sequencer_bar).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="⏹ Ferma", command=self.ferma_riproduzione).pack(side=tk.LEFT, padx=2)
@@ -1160,6 +1229,127 @@ class MusicHarmonizerApp:
         except (ValueError, tk.TclError) as exc:
             self.sequencer_status.config(
                 text=f"Progressione testuale non valida: {exc}",
+                foreground="red",
+            )
+
+    @staticmethod
+    def parse_sequencer_text_melody(value):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Inserisci almeno una battuta")
+
+        entries = list(re.finditer(r"(\d+)\s*\(\s*([^()]*)\s*\)", value))
+        if not entries:
+            raise ValueError("Usa il formato battuta(nota nota# notab)")
+
+        melody = []
+        seen_bars = set()
+        previous_end = 0
+        for match in entries:
+            separator = value[previous_end:match.start()]
+            if re.fullmatch(r"[\s;]*", separator) is None:
+                raise ValueError("Separa le battute con spazi o punti e virgola")
+            bar = int(match.group(1))
+            if bar in seen_bars:
+                raise ValueError(f"La battuta {bar} è indicata più di una volta")
+            seen_bars.add(bar)
+
+            note_text = match.group(2).strip()
+            note_tokens = re.split(r"[\s,]+", note_text) if note_text else []
+            if len(note_tokens) > SEQUENCER_MAX_NOTES_PER_BAR:
+                raise ValueError(
+                    f"La battuta {bar} supera il limite di "
+                    f"{SEQUENCER_MAX_NOTES_PER_BAR} note"
+                )
+
+            notes = []
+            for token in note_tokens:
+                parsed = re.fullmatch(r"(\d+)([#b]*)", token)
+                if parsed is None or int(parsed.group(1)) < 1:
+                    raise ValueError(
+                        f"Nota non valida «{token}» nella battuta {bar}"
+                    )
+                degree = int(parsed.group(1))
+                if degree > SEQUENCER_MAX_MELODY_DEGREE:
+                    raise ValueError(
+                        f"Il grado deve essere compreso tra 1 e "
+                        f"{SEQUENCER_MAX_MELODY_DEGREE}"
+                    )
+                alteration = sum(
+                    1 if accidental == "#" else -1
+                    for accidental in parsed.group(2)
+                )
+                notes.append((degree, alteration))
+            melody.append((bar, notes))
+            previous_end = match.end()
+
+        if re.fullmatch(r"[\s;]*", value[previous_end:]) is None:
+            raise ValueError("Formato non valido; usa battuta(nota nota# notab)")
+        return melody
+
+    def enter_sequencer_text_melody(self):
+        value = simpledialog.askstring(
+            "Melodia testuale",
+            "Inserisci fino a 32 battute, per esempio "
+            "1(1 2 3 4# 13) 2(5 6b). "
+            "Gradi da 1 a 24; massimo 32 note per battuta; () svuota la battuta.",
+            parent=self.root,
+        )
+        if value is None:
+            return
+
+        try:
+            melody = self.parse_sequencer_text_melody(value)
+            scale = self.get_sequencer_scale()
+            resolved_melody = []
+            for bar, notes in melody:
+                if not 1 <= bar <= self.sequencer_bars:
+                    raise ValueError(
+                        f"La battuta deve essere compresa tra 1 e {self.sequencer_bars}"
+                    )
+                pitches = []
+                for degree, alteration in notes:
+                    degrees_per_octave = len(scale) - 1
+                    octave, scale_index = divmod(degree - 1, degrees_per_octave)
+                    pitch = scale[scale_index] + 12 * octave + alteration
+                    if not 0 <= pitch <= 127:
+                        raise ValueError(
+                            f"Nota fuori dall'intervallo MIDI nella battuta {bar}"
+                        )
+                    pitches.append(pitch)
+                resolved_melody.append((bar, pitches))
+
+            for bar, pitches in resolved_melody:
+                bar_start = (bar - 1) * self.sequencer_steps_per_bar
+                bar_end = bar * self.sequencer_steps_per_bar
+                old_notes = {
+                    note
+                    for note in self.sequencer_notes
+                    if bar_start <= note[0] < bar_end
+                }
+                self.sequencer_notes.difference_update(old_notes)
+                self.sequencer_selected_notes.difference_update(old_notes)
+                for note in old_notes:
+                    self.sequencer_note_lengths.pop(note, None)
+
+                if pitches:
+                    duration_steps = self.sequencer_steps_per_bar / len(pitches)
+                    for index, pitch in enumerate(pitches):
+                        note = (bar_start + index * duration_steps, pitch)
+                        self.sequencer_notes.add(note)
+                        self.sequencer_note_lengths[note] = duration_steps
+
+            self.sequencer_page = (
+                (resolved_melody[0][0] - 1) // self.sequencer_bars_per_page
+            )
+            self.redraw_sequencer_grid()
+            note_count = sum(len(notes) for _, notes in resolved_melody)
+            self.sequencer_status.config(
+                text=f"Importate {note_count} note in {len(melody)} battute",
+                foreground="green",
+            )
+        except (ValueError, tk.TclError) as exc:
+            self.sequencer_status.config(
+                text=f"Melodia testuale non valida: {exc}",
                 foreground="red",
             )
 
@@ -1698,6 +1888,7 @@ class MusicHarmonizerApp:
                     pitch_classes.update(note % 12 for note in chord)
                 chord_pcs_by_bar.append(pitch_classes)
         except (ValueError, tk.TclError):
+            scale = []
             scale_pcs = set()
             chord_pcs_by_bar = [set() for _ in range(visible_bars)]
 
@@ -1750,6 +1941,11 @@ class MusicHarmonizerApp:
                 (step, pitch),
                 self.get_sequencer_note_duration_steps("1/16"),
             )
+            if (
+                scale
+                and getattr(self, "sequencer_rubato_target_ratio", None) is not None
+            ):
+                length_steps *= self.get_sequencer_rubato_factor(pitch, scale)
             note_start = step
             note_end = step + length_steps
             if note_end <= page_start or note_start >= page_end:
@@ -2014,6 +2210,53 @@ class MusicHarmonizerApp:
         except KeyError as exc:
             raise ValueError("Seleziona una durata da 1/1 a 1/32") from exc
 
+    def apply_sequencer_rubato(self):
+        try:
+            target = self.sequencer_rubato_target_var.get()
+            if target not in SEQUENCER_RUBATO_TARGETS:
+                raise ValueError("Seleziona una durata target valida")
+            degrees = int(self.sequencer_rubato_degrees_var.get())
+            if not 2 <= degrees <= 24:
+                raise ValueError("Il numero di gradi deve essere compreso tra 2 e 24")
+            scale = self.get_sequencer_scale()
+            bpm = calculate_pitch_timing(midi_note=scale[0])["bpm"]
+            if not 40 <= bpm <= 200:
+                raise ValueError("Il BPM calcolato deve essere compreso tra 40 e 200")
+
+            bpm_text = f"{bpm:.2f}".rstrip("0").rstrip(".")
+            self.sequencer_rubato_target_ratio = float(Fraction(target))
+            self.sequencer_rubato_degrees = degrees
+            self.sequencer_bpm_var.set(bpm_text)
+            self.redraw_sequencer_grid()
+            self.sequencer_status.config(
+                text=f"Timing applicato: BPM {bpm_text}; 1/1 → {target} in {degrees} gradi",
+                foreground="green",
+            )
+        except (ValueError, tk.TclError) as exc:
+            self.sequencer_status.config(
+                text=f"Timing rubato non applicato: {exc}",
+                foreground="red",
+            )
+
+    def get_sequencer_rubato_factor(self, midi_note, scale):
+        target_ratio = getattr(self, "sequencer_rubato_target_ratio", None)
+        degrees = getattr(self, "sequencer_rubato_degrees", None)
+        if target_ratio is None or degrees is None:
+            return 1.0
+        if not isinstance(midi_note, int) or len(scale) < 2:
+            raise ValueError("Nota o scala non valida per il timing rubato")
+
+        degrees_per_octave = len(scale) - 1
+        octave = math.floor((midi_note - scale[0]) / 12)
+        pitch_in_octave = midi_note - octave * 12
+        scale_index = min(
+            range(degrees_per_octave),
+            key=lambda index: abs(scale[index] - pitch_in_octave),
+        )
+        degree_position = max(0, octave * degrees_per_octave + scale_index)
+        progress = min(1.0, degree_position / (degrees - 1))
+        return target_ratio**progress
+
     def build_sequencer_midi(
         self,
         key,
@@ -2031,6 +2274,7 @@ class MusicHarmonizerApp:
         chord_pauses=None,
         chord_slots=None,
         open_voicing=False,
+        loop_bars=1,
     ):
         if not 40 <= bpm <= 200:
             raise ValueError("Il BPM deve essere compreso tra 40 e 200")
@@ -2052,10 +2296,20 @@ class MusicHarmonizerApp:
             raise ValueError("Aggiorna la griglia prima di generare il MIDI con questo metro")
         note_duration_steps = self.get_sequencer_note_duration_steps(note_value)
         melody_note_lengths = melody_note_lengths or {}
-        if loop_bar is not None and (
-            not isinstance(loop_bar, int) or not 1 <= loop_bar <= self.sequencer_bars
-        ):
-            raise ValueError("La battuta del loop deve essere compresa nella sequenza")
+        if loop_bar is not None:
+            if not isinstance(loop_bar, int) or not 1 <= loop_bar <= self.sequencer_bars:
+                raise ValueError("La battuta iniziale del loop deve essere compresa nella sequenza")
+            if (
+                not isinstance(loop_bars, int)
+                or not 1 <= loop_bars <= SEQUENCER_MAX_LOOP_BARS
+            ):
+                raise ValueError(
+                    f"Il loop deve comprendere da 1 a {SEQUENCER_MAX_LOOP_BARS} battute"
+                )
+            if loop_bar + loop_bars - 1 > self.sequencer_bars:
+                raise ValueError("Il loop non può superare l'ultima battuta della sequenza")
+        elif loop_bars != 1:
+            raise ValueError("Specificare la battuta iniziale del loop")
         melody_notes = tuple(melody_notes)
         scale = [
             self.C + self.note_names.index(key) + interval
@@ -2069,7 +2323,12 @@ class MusicHarmonizerApp:
 
         total_steps = self.sequencer_bars * self.sequencer_steps_per_bar
         for step, pitch in melody_notes:
-            if not isinstance(step, int) or not 0 <= step < total_steps:
+            if (
+                not isinstance(step, (int, float))
+                or isinstance(step, bool)
+                or not math.isfinite(step)
+                or not 0 <= step < total_steps
+            ):
                 raise ValueError("La melodia contiene un passo fuori dalla sequenza")
             if not isinstance(pitch, int) or not 0 <= pitch <= 127:
                 raise ValueError("Le note MIDI devono essere comprese tra 0 e 127")
@@ -2200,11 +2459,15 @@ class MusicHarmonizerApp:
                 chord_timings.append(bar_timings)
         loop_offset = (loop_bar - 1) * ticks_per_bar if loop_bar is not None else 0
         if loop_bar is not None:
-            tempo_track.append(MetaMessage("end_of_track", time=ticks_per_bar))
+            tempo_track.append(
+                MetaMessage("end_of_track", time=loop_bars * ticks_per_bar)
+            )
         midi.tracks.append(tempo_track)
 
         ticks_per_step = self.TPB // 4
         total_ticks = self.sequencer_bars * ticks_per_bar
+        loop_end_bar = loop_bar + loop_bars if loop_bar is not None else None
+        loop_end_ticks = loop_offset + loop_bars * ticks_per_bar
         chord_metadata = []
         melody_metadata = []
         for track_name in ("Accordi", "Melodia"):
@@ -2216,7 +2479,7 @@ class MusicHarmonizerApp:
 
             if track_name == "Accordi":
                 for bar, bar_timings in enumerate(chord_timings):
-                    if loop_bar is not None and bar + 1 != loop_bar:
+                    if loop_bar is not None and not loop_bar <= bar + 1 < loop_end_bar:
                         continue
                     bar_start = bar * ticks_per_bar
                     cursor_ticks = 0
@@ -2255,6 +2518,13 @@ class MusicHarmonizerApp:
                                 max(1, duration_ticks // 2)
                                 if transposed
                                 else duration_ticks
+                            )
+                            pitch_duration_ticks = max(
+                                1,
+                                round(
+                                    pitch_duration_ticks
+                                    * self.get_sequencer_rubato_factor(pitch, scale)
+                                ),
                             )
                             actual_duration_beats = (
                                 pitch_duration_ticks / self.TPB
@@ -2368,19 +2638,22 @@ class MusicHarmonizerApp:
                         cursor_ticks = nominal_start + duration_ticks
             else:
                 for step, pitch in melody_notes:
-                    bar = step // self.sequencer_steps_per_bar
-                    if loop_bar is not None and bar + 1 != loop_bar:
+                    bar = int(step // self.sequencer_steps_per_bar)
+                    if loop_bar is not None and not loop_bar <= bar + 1 < loop_end_bar:
                         continue
-                    nominal_start = step * ticks_per_step
+                    nominal_start = round(step * ticks_per_step)
                     duration_steps = melody_note_lengths.get(
                         (step, pitch), note_duration_steps
                     )
+                    duration_steps *= self.get_sequencer_rubato_factor(
+                        pitch, scale
+                    )
                     nominal_end = min(
-                        nominal_start + round(duration_steps * ticks_per_step),
+                        round((step + duration_steps) * ticks_per_step),
                         total_ticks,
                     )
                     if loop_bar is not None:
-                        nominal_end = min(nominal_end, loop_offset + ticks_per_bar)
+                        nominal_end = min(nominal_end, loop_end_ticks)
                     actual_duration_beats = (nominal_end - nominal_start) / self.TPB
                     timing = self.get_note_phase_alignment_metadata(
                         pitch, bpm, actual_duration_beats
@@ -2414,7 +2687,9 @@ class MusicHarmonizerApp:
                 message.time = tick - previous_tick
                 track.append(message)
                 previous_tick = tick
-            track_duration = ticks_per_bar if loop_bar is not None else total_ticks
+            track_duration = (
+                loop_bars * ticks_per_bar if loop_bar is not None else total_ticks
+            )
             track.append(
                 MetaMessage("end_of_track", time=track_duration - previous_tick)
             )
@@ -2430,7 +2705,7 @@ class MusicHarmonizerApp:
             midi = self.build_sequencer_midi(
                 self.sequencer_key_var.get(),
                 self.sequencer_scale_var.get(),
-                int(self.sequencer_bpm_var.get()),
+                float(self.sequencer_bpm_var.get()),
                 self.get_sequencer_chord_degrees(),
                 self.sequencer_notes,
                 self.sequencer_harmony_var.get(),
@@ -2458,8 +2733,15 @@ class MusicHarmonizerApp:
     def loop_sequencer_bar(self):
         try:
             bar = int(self.sequencer_loop_bar_var.get())
+            loop_bars = int(self.sequencer_loop_bars_var.get())
             if not 1 <= bar <= self.sequencer_bars:
                 raise ValueError(f"La battuta deve essere compresa tra 1 e {self.sequencer_bars}")
+            if not 1 <= loop_bars <= SEQUENCER_MAX_LOOP_BARS:
+                raise ValueError(
+                    f"Il loop deve comprendere da 1 a {SEQUENCER_MAX_LOOP_BARS} battute"
+                )
+            if bar + loop_bars - 1 > self.sequencer_bars:
+                raise ValueError("Il loop non può superare l'ultima battuta della sequenza")
             self.sequencer_page = (bar - 1) // self.sequencer_bars_per_page
             self.sequencer_selected_notes.clear()
             self.sequencer_selection_box = None
@@ -2468,13 +2750,14 @@ class MusicHarmonizerApp:
             midi = self.build_sequencer_midi(
                 self.sequencer_key_var.get(),
                 self.sequencer_scale_var.get(),
-                int(self.sequencer_bpm_var.get()),
+                float(self.sequencer_bpm_var.get()),
                 self.get_sequencer_chord_degrees(),
                 self.sequencer_notes,
                 self.sequencer_harmony_var.get(),
                 int(self.sequencer_voices_var.get()),
                 self.sequencer_note_duration_var.get(),
                 loop_bar=bar,
+                loop_bars=loop_bars,
                 melody_note_lengths=self.sequencer_note_lengths,
                 time_signature=self.parse_sequencer_time_signature(
                     self.sequencer_time_signature_var.get()
@@ -2487,8 +2770,14 @@ class MusicHarmonizerApp:
             filename = os.path.join(self._temp_directory.name, "sequencer-loop.mid")
             midi.save(filename)
             if self.ascolta_midi(filename, loops=-1):
+                last_bar = bar + loop_bars - 1
                 self.sequencer_status.config(
-                    text=f"Loop continuo sulla battuta {bar}", foreground="green"
+                    text=(
+                        f"Loop continuo sulla battuta {bar}"
+                        if loop_bars == 1
+                        else f"Loop continuo sulle battute {bar}–{last_bar}"
+                    ),
+                    foreground="green",
                 )
             else:
                 self.sequencer_status.config(
@@ -2504,7 +2793,7 @@ class MusicHarmonizerApp:
             midi = self.build_sequencer_midi(
                 self.sequencer_key_var.get(),
                 self.sequencer_scale_var.get(),
-                int(self.sequencer_bpm_var.get()),
+                float(self.sequencer_bpm_var.get()),
                 self.get_sequencer_chord_degrees(),
                 self.sequencer_notes,
                 self.sequencer_harmony_var.get(),
