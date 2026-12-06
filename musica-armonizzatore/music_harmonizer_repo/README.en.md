@@ -16,11 +16,30 @@ The **Sequencer** tab lets you choose the key, scale, BPM, meter (`4/4`, `3/4`, 
 
 The **Open Voicing (Anti-battimenti)** toggle is off by default and preserves the standard close voicing. When enabled, compatible thirds and tensions are moved up an octave, within the 0-127 range; transposed notes use a doubled frequency, proportionally halved duration, and recalculated Gate/Micro-shift timing. The timeline, MIDI text, and exported notes all use the same open voicing.
 
+In the **Scala attiva in gradi** section, the field always shows the selected scale in degree notation (for example, `1 2 3b 4 5 6 7b 8`) and remains editable. To use a custom scale, edit the degrees and click **Applica scala personale**.
+
+The **Copia/incolla battute** button copies and replaces complete sequencer bar ranges, including notes, durations, chords (including altered chords), chord durations, and pauses. Enter `c<start>t<end> v<start>t<end>` (for example, `c1t4 v8t12`); ranges include both endpoints and must fit within the 32 bars. If the destination is longer, the source pattern repeats cyclically; if it is shorter, the pattern is truncated. The source range is captured before any changes, so overlapping ranges are handled correctly.
+
 The piano roll's upper lane displays the chord timeline, aligned with the bars and rhythmic grid. The dotted area indicates the initial rest; each block shows the chord name, offset, and duration. Drag the center to move the onset while keeping the duration, the left edge to change both onset and duration, or the right edge to change only the duration. Dragging snaps to sixteenths, stays within the bar, and enforces a minimum duration of 1/16. Changes update the menus and are applied to playback and MIDI export; conversely, editing the menus immediately redraws the timeline.
 
 For each bar, you can set the **chord duration** from 1/16 up to the full bar and the **rest before the chord** from no rest up to a full bar, in 1/16 increments. If the rest and chord together exceed the selected meter's bar length, the sequencer reports the incompatibility and does not generate MIDI. The phase micro-shift can slightly delay the onset to keep the chord's Gate at the selected duration.
 
-You can enter up to **eight chords per bar** using the graphical controls or **Inserisci progressione (testo)**, specifying up to **32 bars** at once with space-separated numeric degrees, for example `1(1 2) 2(5 6) 8(4 3 4) 9()`. Bars not specified remain unchanged; empty parentheses (`9()`) clear the chords from that bar. The prompt automatically distributes the bar's duration among the chords in sixteenth-note increments (durations differ by at most one sixteenth) and inserts no rests. The graphical controls let you adjust the selection, duration, and rest for each slot; the timeline displays the blocks and lets you move or resize them in sixteenth-note increments. Playback, looping, and MIDI export include all entered chords; a bar without chords remains silent.
+You can enter up to **16 chords per bar** using the graphical controls or **Inserisci progressione (testo)**, specifying up to **32 bars** at once with space-separated scale degrees, for example `1t4(2 4 5) 8t16(2 4 3 5 1)`. The inclusive `start t end` range repeats the chord list in every specified bar. The `b` and `#` suffixes lower or raise all notes of the chord built on that degree by one semitone, preserving its quality. Bars not specified remain unchanged; empty parentheses (`4()` or `1t5()`) clear the chords from the specified bars. The prompt automatically distributes each bar's duration among its chords in sixteenth-note increments (durations differ by at most one sixteenth) and inserts no rests. The effective limit also depends on the meter: each chord occupies at least one sixteenth note. The graphical controls let you adjust the selection, duration, and rest for each slot; the timeline displays the blocks and lets you move or resize them in sixteenth-note increments. Playback, looping, and MIDI export include all entered chords; a bar without chords remains silent.
+
+### Tritone and service cadences
+
+In the **Progressione** panel, choose an item from **Cadenza** and click **Apri nel prompt**. The text is prefilled so you can edit it, add other bars, or use `2()` to clear bar 2; confirm the prompt to apply it.
+
+- **Tritone: 5b → 1**: `1(1 4 2 5b 1)`
+- **Tritone: ii–V–bII–I**: `1(2 5 5b 1) 2(1)`
+- **Two-bar tritone cadence**: `1(1 6 2 5b) 2(1 4 2 5b)`
+- **Double chromatic approach**: `1(1 4 5 5b 1)`
+- **Service approach 4# → 1**: `2(2 4# 1)`
+- **4# → 5 → 1 approach**: `1(1 6 4# 5) 2(1)`
+- **5# → 6 → ii → V approach**: `1(1 5# 6 2) 2(5 1)`
+- **Mixed chromatic approach**: `1(1 2# 3 4 4# 5 5b 1)`
+
+The **Giro armonico** selector and modal presets such as **Rock mixolidio** remain separate and unchanged.
 
 A chord progression preset can also be applied from a specific bar using the **Battuta** field and **Applica qui** button. The progression is inserted once and is never truncated: if there are not enough free bars to the end of the sequence, the operation is rejected without changing the progression.
 
@@ -71,7 +90,7 @@ python music_harmonizer.py
 
 On the **Predefined Scales**, **Musical Notes**, and **Sequencer** tabs, drag the visible dividers between sections to adjust their space. In the sequencer, the playback controls remain attached to the grid.
 
-In the **Sequencer**, use **Note (testo)** to enter the melody by bar, for example `1(1 3 4# 5 6b) 2(1)`. Degrees 1 through 24 follow the selected scale and continue into higher octaves when needed; `#` and `b` raise or lower a degree by one semitone. Up to 32 notes per bar are allowed; they are distributed evenly across the bar and adapted to the selected meter. Omitted bars remain unchanged; `3()` clears the melody from the third bar.
+In the **Sequencer**, use **Note (testo)** to enter the melody by bar, for example `1t6(6 14 18 22) 7t10(1 3 5 7)`. The inclusive `start t end` range repeats the notes in every specified bar. Degrees 1 through 24 follow the selected scale and continue into higher octaves when needed; `#` and `b` raise or lower a degree by one semitone. Up to 32 notes per bar are allowed; they are distributed evenly across the bar and adapted to the selected meter. Omitted bars remain unchanged; `3()` clears the melody from the third bar.
 
 The **Timing rubato** panel sets the target and number of degrees: the global BPM is derived from the selected tonic using A4=440 Hz and 100.3 BPM; the durations of individual chord and melody tones scale geometrically from 1/1 to the target at degree N and remain at the target beyond N.
 
