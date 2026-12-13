@@ -4,7 +4,7 @@ Welcome to the **Music Harmonizer** project! This open-source software is design
 
 ## Application
 
-The desktop app uses Tkinter and includes scale analysis, chord harmonization, and a piano-roll sequencer. Its chord timeline supports mouse-based move and trim editing on a sixteenth-note grid, with synchronized timing controls and multitrack MIDI export.
+The desktop app uses Tkinter and includes scale analysis, chord harmonization, and a piano-roll sequencer. Its chord timeline supports mouse-based move and trim editing on a sixteenth-note grid, with synchronized timing controls and multitrack MIDI export. The sequencer also includes a **Dinamica Shepard** tab for previewing and adjusting the MIDI-velocity bell curve before Shepard-scale export.
 
 See the [application guide](./musica-armonizzatore/music_harmonizer_repo/README.md) for features and setup. Install dependencies with `pip install -r musica-armonizzatore/music_harmonizer_repo/requirements.txt`, then run `python musica-armonizzatore/music_harmonizer_repo/music_harmonizer.py`.
 
@@ -34,7 +34,9 @@ Willkommen beim Projekt **Music Harmonizer**! Diese Open-Source-Software wurde e
 
 ## Anwendung
 
-Die Desktop-App verwendet Tkinter und bietet Skalenanalyse, Harmonisierung und einen Piano-Roll-Sequencer. In der Akkord-Timeline lassen sich Akkorde mit der Maus auf einem Sechzehntelraster verschieben und in der Länge anpassen; die Zeitwerte werden mit den Eingabefeldern synchronisiert und als mehrspurige MIDI-Datei exportiert.
+Die Desktop-App verwendet Tkinter und bietet Skalenanalyse, Harmonisierung und einen Piano-Roll-Sequencer. In der Akkord-Timeline lassen sich Akkorde mit der Maus auf einem Sechzehntelraster verschieben und in der Länge anpassen; die Zeitwerte werden mit den Eingabefeldern synchronisiert und als mehrspurige MIDI-Datei exportiert. Der Sequencer enthält außerdem die Registerkarte **Dinamica Shepard**, um die MIDI-Velocity-Glockenkurve vor dem Shepard-Skalenexport einzustellen und in der Vorschau anzuzeigen.
+
+Der Schalter **Open Voicing (Anti-battimenti)** ist standardmäßig deaktiviert und behält die übliche enge Akkordlage bei. Wenn er aktiviert ist, werden kompatible Terzen und Spannungstöne – soweit innerhalb des MIDI-Bereichs 0–127 möglich – um eine Oktave nach oben versetzt. Die transponierten Noten verwenden die doppelte Frequenz, eine entsprechend halbierte Dauer und neu berechnete Gate-/Micro-Shift-Zeitwerte. Timeline, MIDI-Text und exportierte Noten verwenden dieselbe offene Akkordlage.
 
 Die [Anwendungsdokumentation](./musica-armonizzatore/music_harmonizer_repo/README.md) enthält Funktionsübersicht und Installation. Abhängigkeiten installieren: `pip install -r musica-armonizzatore/music_harmonizer_repo/requirements.txt`; anschließend starten mit `python musica-armonizzatore/music_harmonizer_repo/music_harmonizer.py`.
 
