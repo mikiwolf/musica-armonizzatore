@@ -70,6 +70,149 @@ def test_compute_progressive_durations_ms_rejects_invalid_values():
         raise AssertionError("Invalid progressive timing input was accepted")
 
 
+class ShepardPureTests(unittest.TestCase):
+    def test_shepard_step_is_ascending_and_descending_with_bell_velocities(self):
+        ascending = music_harmonizer.generate_shepard_step(
+            "C4",
+            [0, 4, 7],
+            step_index=1,
+            direction="ascendente",
+            step_semitones=1,
+            octave_offsets=(-1, 0, 1),
+            central_octave=0,
+            spread=1.0,
+            min_vel=20,
+            max_vel=127,
+        )
+        descending = music_harmonizer.generate_shepard_step(
+            60,
+            [0, 4, 7],
+            step_index=1,
+            direction="discendente",
+            step_semitones=1,
+            octave_offsets=(-1, 0, 1),
+            central_octave=0,
+            spread=1.0,
+            min_vel=20,
+            max_vel=127,
+        )
+
+        self.assertTrue(ascending)
+        self.assertTrue(descending)
+        self.assertTrue(all(0 <= midi_note <= 127 for midi_note, _ in ascending))
+        self.assertTrue(all(0 <= velocity <= 127 for _, velocity in ascending))
+        self.assertGreater(
+            min(midi_note for midi_note, _ in ascending),
+            min(midi_note for midi_note, _ in descending),
+        )
+        velocities = [velocity for _, velocity in ascending]
+        self.assertIn(127, velocities)
+        self.assertGreater(len(set(velocities)), 1)
+
+    def test_shepard_bell_moves_with_steps_and_dynamics_are_configurable(self):
+        parameters = {
+            "octave_offsets": (-2, -1, 0, 1, 2),
+            "central_octave": 0,
+            "spread": 1.2,
+            "min_vel": 12,
+            "max_vel": 120,
+        }
+        first_step = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=0, **parameters
+            )
+        )
+        later_step = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=12, **parameters
+            )
+        )
+
+        self.assertEqual(first_step[60], 120)
+        self.assertGreater(first_step[60], first_step[36] + 50)
+        self.assertEqual(later_step[60], 120)
+        self.assertEqual(later_step[96], 17)
+        self.assertNotEqual(first_step, later_step)
+
+        lower_minimum = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=0, **{**parameters, "min_vel": 20}
+            )
+        )
+        lower_maximum = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=0, **{**parameters, "max_vel": 100}
+            )
+        )
+        narrower_bell = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=0, **{**parameters, "spread": 0.7}
+            )
+        )
+        shifted_center = dict(
+            music_harmonizer.generate_shepard_step(
+                60, [0], step_index=0,
+                **{**parameters, "central_octave": -1},
+            )
+        )
+
+        self.assertNotEqual(first_step, lower_minimum)
+        self.assertNotEqual(first_step, lower_maximum)
+        self.assertNotEqual(first_step, narrower_bell)
+        self.assertEqual(shifted_center[48], 120)
+        self.assertGreater(shifted_center[48], shifted_center[60])
+
+    def test_shepard_sequence_rejects_invalid_parameters(self):
+        invalid_calls = (
+            lambda: music_harmonizer.generate_shepard_sequence(60, [0, 7], 0),
+            lambda: music_harmonizer.generate_shepard_step(60, [0, 7], step_semitones=0),
+            lambda: music_harmonizer.generate_shepard_step(60, [0, 7], min_vel=128),
+            lambda: music_harmonizer.generate_shepard_step(60, [0, 7], min_vel=90, max_vel=80),
+            lambda: music_harmonizer.generate_shepard_step(60, [0, 7], spread=0),
+            lambda: music_harmonizer.generate_shepard_step(60, [0, 7], direction="laterale"),
+        )
+        for calculate in invalid_calls:
+            with self.subTest(calculate=calculate), self.assertRaises(ValueError):
+                calculate()
+
+    def test_shepard_scale_weights_cover_a_fractional_bar(self):
+        result = music_harmonizer.extract_shepard_scale_weights(
+            [[0, 2, 4, 7, 12], [0, 3, 5, 7, 12]],
+            "C4",
+            beats_per_bar=4,
+            start_bar=1,
+            end_bar=1,
+            start_beat=1,
+            end_beat=2.5,
+        )
+
+        self.assertEqual(result["root_midi"], 60)
+        self.assertEqual(result["pitch_classes"], [0, 2, 4, 7])
+        self.assertEqual(result["weights"][0], 1.5)
+
+    def test_shepard_chord_weights_use_slot_overlap_and_duration(self):
+        result = music_harmonizer.extract_shepard_chord_weights(
+            [
+                [(0, "1/2", "Nessuna"), (4, "1/2", "Nessuna")],
+            ],
+            [[60, 62, 64, 65, 67, 69, 71, 72]],
+            beats_per_bar=4,
+            start_bar=1,
+            end_bar=1,
+            start_beat=1.5,
+            end_beat=3.5,
+            chord_notes_by_slot={
+                (0, 0): [60, 64, 67],
+                (0, 1): [67, 71, 74],
+            },
+        )
+
+        self.assertEqual(result["root_midi"], 60)
+        self.assertEqual(result["weights"][0], 1.5)
+        self.assertEqual(result["weights"][7], 2.0)
+        self.assertEqual(result["weights"][11], 0.5)
+
+
 class PitchTimingTests(unittest.TestCase):
     def test_reference_points_match_equal_tempered_octaves(self):
         self.assertTrue(pitch_timing.validate_pitch_timing_reference_points())
@@ -439,6 +582,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                     "Timing rubato",
                     "Scale in uso",
                     "Output MIDI",
+                    "Dinamica Shepard",
                 ],
             )
             self.assertEqual(
@@ -499,6 +643,57 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 app.change_sequencer_page(1)
             self.assertEqual(app.sequencer_page, 7)
             self.assertEqual(app.sequencer_page_label.cget("text"), "Battute 29–32 / 32")
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_shepard_dynamics_tab_has_controls_and_live_preview(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            tab_ids = app.sequencer_control_tabs.tabs()
+            tab_labels = [
+                app.sequencer_control_tabs.tab(tab_id, "text")
+                for tab_id in tab_ids
+            ]
+            self.assertIn("Dinamica Shepard", tab_labels)
+            self.assertEqual(app.sequencer_shepard_min_velocity_var.get(), 12)
+            self.assertEqual(app.sequencer_shepard_max_velocity_var.get(), 120)
+            self.assertEqual(app.sequencer_shepard_center_var.get(), 0)
+            self.assertEqual(app.sequencer_shepard_spread_var.get(), "1.2")
+            self.assertEqual(
+                app.sequencer_shepard_min_velocity_spinbox.winfo_class(),
+                "TSpinbox",
+            )
+            self.assertEqual(
+                app.sequencer_shepard_direction_combo.winfo_class(),
+                "TCombobox",
+            )
+            self.assertIn("Step 1/16", app.sequencer_shepard_velocity_preview_var.get())
+
+            first_preview = app.sequencer_shepard_velocity_preview_var.get()
+            app.sequencer_shepard_max_velocity_var.set(100)
+            self.assertNotEqual(
+                app.sequencer_shepard_velocity_preview_var.get(),
+                first_preview,
+            )
+            app.sequencer_shepard_preview_step_var.set(12)
+            self.assertIn("Step 13/16", app.sequencer_shepard_velocity_preview_var.get())
+            app.sequencer_shepard_steps_var.set(8)
+            self.assertEqual(app.sequencer_shepard_preview_step_var.get(), 7)
+            self.assertIn("Step 8/8", app.sequencer_shepard_velocity_preview_var.get())
+            self.assertEqual(
+                app.sequencer_shepard_export_button.winfo_class(),
+                "TButton",
+            )
+            app.open_sequencer_shepard_dynamics()
+            self.assertEqual(
+                app.sequencer_control_tabs.select(),
+                str(app.sequencer_shepard_controls_tab),
+            )
         finally:
             with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
                 "music_harmonizer.pygame.mixer.music.unload"
@@ -2993,6 +3188,151 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             app.build_sequencer_midi("C", "maggiore", 90, [0, 1, 2, 99], set())
         with self.assertRaises(ValueError):
             app.build_sequencer_midi("C", "maggiore", 90, [0, 1, 2, 3], {(64, 60)})
+
+    def test_shepard_extraction_from_sequencer_scale_and_chords(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 2
+        app.sequencer_steps_per_bar = 16
+        app.sequencer_bar_scales = {}
+        app.sequencer_extra_scale_vars = []
+        app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
+        app.sequencer_scale_var = SimpleNamespace(get=lambda: "maggiore")
+        app.sequencer_key_var = SimpleNamespace(get=lambda: "C")
+        app._temp_directory = tempfile.TemporaryDirectory(prefix="music-harmonizer-shepard-test-")
+        self.addCleanup(app._temp_directory.cleanup)
+
+        chord_slots = [
+            [(0, "1/2", "Nessuna"), (4, "1/2", "Nessuna")],
+            [None] * music_harmonizer.SEQUENCER_MAX_CHORDS_PER_BAR,
+        ]
+
+        scale_result = app.extract_shepard_source(
+            source="scala",
+            start_bar=1,
+            end_bar=1,
+            start_beat=1,
+            end_beat=2.5,
+        )
+        chord_result = app.extract_shepard_source(
+            source="accordi",
+            start_bar=1,
+            end_bar=1,
+            start_beat=1.5,
+            end_beat=3.5,
+            chord_slots=chord_slots,
+        )
+
+        self.assertEqual(scale_result["pitch_classes"], [0, 2, 4, 5, 7, 9, 11])
+        self.assertEqual(scale_result["weights"][0], 1.5)
+        self.assertEqual(chord_result["root_midi"], 60)
+        self.assertIn(67 % 12, chord_result["pitch_classes"])
+
+    def test_shepard_midi_export_uses_steps_note_events_and_variable_velocity(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 1
+        app.sequencer_steps_per_bar = 16
+        app.sequencer_bar_scales = {}
+        app.sequencer_extra_scale_vars = []
+        app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
+        app.sequencer_scale_var = SimpleNamespace(get=lambda: "maggiore")
+        app.sequencer_key_var = SimpleNamespace(get=lambda: "C")
+        app._temp_directory = tempfile.TemporaryDirectory(prefix="music-harmonizer-shepard-test-")
+        self.addCleanup(app._temp_directory.cleanup)
+
+        chord_slots = [
+            [(0, "1/1", "Nessuna")] + [None] * (
+                music_harmonizer.SEQUENCER_MAX_CHORDS_PER_BAR - 1
+            ),
+        ]
+        filename = app.genera_midi_shepard(
+            source="accordi",
+            direction="ascendente",
+            steps=4,
+            step_semitones=2,
+            octave_offsets=(-1, 0, 1),
+            central_octave=0,
+            spread=1.2,
+            min_vel=12,
+            max_vel=120,
+            bpm=90,
+            step_ticks=120,
+            chord_slots=chord_slots,
+        )
+
+        midi = music_harmonizer.MidiFile(filename)
+        note_ons = [message for message in midi.tracks[1] if message.type == "note_on"]
+        note_offs = [message for message in midi.tracks[1] if message.type == "note_off"]
+        extracted = app.extract_shepard_source(
+            source="accordi",
+            chord_slots=chord_slots,
+        )
+        expected_sequence = music_harmonizer.generate_shepard_sequence(
+            extracted["root_midi"],
+            extracted["pitch_classes"],
+            4,
+            direction="ascendente",
+            step_semitones=2,
+            octave_offsets=(-1, 0, 1),
+            central_octave=0,
+            spread=1.2,
+            min_vel=12,
+            max_vel=120,
+        )
+        expected_note_events = [
+            note_event
+            for step_notes in expected_sequence
+            for note_event in step_notes
+        ]
+        self.assertTrue(note_ons)
+        self.assertTrue(note_offs)
+        self.assertGreaterEqual(len(note_ons), 4)
+        self.assertGreater(len(set(message.velocity for message in note_ons)), 1)
+        self.assertEqual(
+            [(message.note, message.velocity) for message in note_ons],
+            expected_note_events,
+        )
+        self.assertEqual(
+            [message.note for message in note_offs],
+            [message.note for message in note_ons],
+        )
+        self.assertTrue(all(message.velocity == 0 for message in note_offs))
+        self.assertTrue(all(12 <= message.velocity <= 120 for message in note_ons))
+
+    def test_shepard_export_passes_dynamic_controls_to_midi_generator(self):
+        app = self.make_app_without_tk()
+        app.sequencer_shepard_source_var = SimpleNamespace(get=lambda: "scala")
+        app.sequencer_shepard_direction_var = SimpleNamespace(
+            get=lambda: "discendente"
+        )
+        app.sequencer_shepard_min_velocity_var = SimpleNamespace(get=lambda: 16)
+        app.sequencer_shepard_max_velocity_var = SimpleNamespace(get=lambda: 118)
+        app.sequencer_shepard_center_var = SimpleNamespace(get=lambda: -1)
+        app.sequencer_shepard_spread_var = SimpleNamespace(get=lambda: "1.4")
+        app.sequencer_shepard_steps_var = SimpleNamespace(get=lambda: 24)
+        app.sequencer_bpm_var = SimpleNamespace(get=lambda: "96")
+        app.sequencer_status = Mock()
+        app.genera_midi_shepard = Mock(return_value="generated.mid")
+
+        with (
+            patch(
+                "music_harmonizer.filedialog.asksaveasfilename",
+                return_value="chosen.mid",
+            ),
+            patch("music_harmonizer.shutil.copyfile"),
+        ):
+            app.save_sequencer_shepard_midi()
+
+        options = app.genera_midi_shepard.call_args.kwargs
+        self.assertEqual(options["direction"], "discendente")
+        self.assertEqual(options["min_vel"], 16)
+        self.assertEqual(options["max_vel"], 118)
+        self.assertEqual(options["central_octave"], -1)
+        self.assertEqual(options["spread"], 1.4)
+        self.assertEqual(options["steps"], 24)
 
     def test_generated_midi_is_removed_when_app_closes(self):
         app = self.make_app_without_tk()

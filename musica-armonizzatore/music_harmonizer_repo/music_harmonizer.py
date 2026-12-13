@@ -75,6 +75,357 @@ SEQUENCER_MAX_MELODY_DEGREE = 24
 SEQUENCER_MAX_LOOP_BARS = 4
 
 
+def _validate_shepard_velocity(value, name):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= 127
+    ):
+        raise ValueError(f"{name} deve essere un valore MIDI compreso tra 1 e 127")
+    return value
+
+
+def normalize_shepard_root(root_midi):
+    if isinstance(root_midi, int) and not isinstance(root_midi, bool):
+        if not 0 <= root_midi <= 127:
+            raise ValueError("root_midi deve essere compreso tra 0 e 127")
+        return root_midi
+    if not isinstance(root_midi, str):
+        raise ValueError("root_midi deve essere una nota o un numero MIDI")
+    match = re.fullmatch(r"\s*([A-Ga-g])([#b]?)(-?\d+)?\s*", root_midi)
+    if match is None:
+        raise ValueError("Nota fondamentale non valida")
+    pitch_classes = {
+        "C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11,
+    }
+    pitch_class = pitch_classes[match.group(1).upper()]
+    if match.group(2) == "#":
+        pitch_class += 1
+    elif match.group(2) == "b":
+        pitch_class -= 1
+    octave = int(match.group(3)) if match.group(3) is not None else 4
+    midi_note = (octave + 1) * 12 + pitch_class
+    if not 0 <= midi_note <= 127:
+        raise ValueError("root_midi deve essere compreso tra 0 e 127")
+    return midi_note
+
+
+def normalize_shepard_pitch_sources(pitch_sources):
+    if not isinstance(pitch_sources, (list, tuple, set)):
+        raise ValueError("pitch_sources deve essere una sequenza di altezze")
+    normalized = set()
+    for pitch in pitch_sources:
+        if isinstance(pitch, bool) or not isinstance(pitch, int):
+            raise ValueError("Le altezze devono essere numeri interi")
+        if not 0 <= pitch <= 12:
+            raise ValueError("Le pitch class o gli intervalli devono essere compresi tra 0 e 12")
+        normalized.add(pitch % 12)
+    if not normalized:
+        raise ValueError("pitch_sources deve contenere almeno un'altezza")
+    return sorted(normalized)
+
+
+def generate_shepard_step(
+    root_midi,
+    pitch_sources,
+    step_index=0,
+    direction="ascendente",
+    step_semitones=1,
+    octave_offsets=(-2, -1, 0, 1, 2),
+    central_octave=0,
+    spread=1.2,
+    min_vel=12,
+    max_vel=120,
+):
+    root = normalize_shepard_root(root_midi)
+    pitch_classes = normalize_shepard_pitch_sources(pitch_sources)
+    if isinstance(step_index, bool) or not isinstance(step_index, int) or step_index < 0:
+        raise ValueError("step_index deve essere un intero maggiore o uguale a zero")
+    if direction not in ("ascendente", "discendente"):
+        raise ValueError("direction deve essere ascendente o discendente")
+    if (
+        isinstance(step_semitones, bool)
+        or not isinstance(step_semitones, int)
+        or step_semitones == 0
+    ):
+        raise ValueError("step_semitones deve essere un intero diverso da zero")
+    if not isinstance(octave_offsets, (list, tuple, set)):
+        raise ValueError("octave_offsets deve essere una sequenza")
+    offsets = []
+    for octave in octave_offsets:
+        if isinstance(octave, bool) or not isinstance(octave, int):
+            raise ValueError("Gli ottavi sovrapposti devono essere interi")
+        offsets.append(octave)
+    if not offsets:
+        raise ValueError("octave_offsets deve contenere almeno un ottava")
+    if (
+        isinstance(central_octave, bool)
+        or not isinstance(central_octave, int)
+        or central_octave not in offsets
+    ):
+        raise ValueError("central_octave deve essere presente in octave_offsets")
+    if (
+        isinstance(spread, bool)
+        or not isinstance(spread, (int, float))
+        or not math.isfinite(spread)
+        or spread <= 0
+    ):
+        raise ValueError("spread deve essere un numero finito maggiore di zero")
+    min_velocity = _validate_shepard_velocity(min_vel, "min_vel")
+    max_velocity = _validate_shepard_velocity(max_vel, "max_vel")
+    if min_velocity > max_velocity:
+        raise ValueError("min_vel non puo essere maggiore di max_vel")
+
+    sign = 1 if direction == "ascendente" else -1
+    base = root + sign * step_index * step_semitones
+    moving_center = central_octave - sign * step_index * step_semitones / 12
+    result = {}
+    for pitch_class in pitch_classes:
+        for octave in offsets:
+            midi_note = base + pitch_class + octave * 12
+            if 0 <= midi_note <= 127:
+                distance = octave - moving_center
+                envelope = math.exp(-0.5 * (distance / spread) ** 2)
+                velocity = round(min_velocity + (max_velocity - min_velocity) * envelope)
+                velocity = max(min_velocity, min(max_velocity, velocity))
+                result[midi_note] = max(result.get(midi_note, 0), velocity)
+    return [(midi_note, result[midi_note]) for midi_note in sorted(result)]
+
+
+def generate_shepard_sequence(
+    root_midi,
+    pitch_sources,
+    steps,
+    direction="ascendente",
+    step_semitones=1,
+    octave_offsets=(-2, -1, 0, 1, 2),
+    central_octave=0,
+    spread=1.2,
+    min_vel=12,
+    max_vel=120,
+):
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+        raise ValueError("steps deve essere un intero maggiore o uguale a uno")
+    return [
+        generate_shepard_step(
+            root_midi,
+            pitch_sources,
+            step_index=index,
+            direction=direction,
+            step_semitones=step_semitones,
+            octave_offsets=octave_offsets,
+            central_octave=central_octave,
+            spread=spread,
+            min_vel=min_vel,
+            max_vel=max_vel,
+        )
+        for index in range(steps)
+    ]
+
+
+def _parse_shepard_beats(value, beats_per_bar, name):
+    if isinstance(value, bool) or not isinstance(value, (int, float, str, Fraction)):
+        raise ValueError(f"{name} non valido")
+    try:
+        beat = Fraction(str(value))
+    except (ValueError, ZeroDivisionError) as exc:
+        raise ValueError(f"{name} non valido") from exc
+    if beat.denominator and beat < 0:
+        raise ValueError(f"{name} non puo essere negativo")
+    return beat
+
+
+def _parse_shepard_chord_fraction(value, beats_per_bar):
+    if value == "1/1":
+        return Fraction(beats_per_bar)
+    if not isinstance(value, str):
+        raise ValueError("durata o pausa dell'accordo non valida")
+    match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", value)
+    if match is None or int(match.group(2)) == 0:
+        raise ValueError("durata o pausa dell'accordo non valida")
+    return Fraction(int(match.group(1)), int(match.group(2))) * beats_per_bar
+
+
+def extract_shepard_scale_weights(
+    scale_intervals_by_bar,
+    root_midi,
+    beats_per_bar=4,
+    start_bar=1,
+    end_bar=None,
+    start_beat=None,
+    end_beat=None,
+):
+    if (
+        isinstance(beats_per_bar, bool)
+        or not isinstance(beats_per_bar, (int, float))
+        or beats_per_bar <= 0
+    ):
+        raise ValueError("beats_per_bar deve essere maggiore di zero")
+    if isinstance(start_bar, bool) or not isinstance(start_bar, int) or start_bar < 1:
+        raise ValueError("start_bar deve essere una battuta valida")
+    if end_bar is None:
+        end_bar = len(scale_intervals_by_bar)
+    if isinstance(end_bar, bool) or not isinstance(end_bar, int):
+        raise ValueError("end_bar deve essere una battuta valida")
+    if end_bar < start_bar or end_bar > len(scale_intervals_by_bar):
+        raise ValueError("Intervallo di battute non valido")
+    root = normalize_shepard_root(root_midi)
+    if start_beat is None:
+        start_beat = Fraction(1)
+    if end_beat is None:
+        end_beat = Fraction(beats_per_bar)
+    start_fraction = _parse_shepard_beats(start_beat, beats_per_bar, "start_beat")
+    end_fraction = _parse_shepard_beats(end_beat, beats_per_bar, "end_beat")
+    if start_fraction < 1 or end_fraction < 1:
+        raise ValueError("Le frazioni di battuta devono iniziare da 1")
+    if start_fraction > beats_per_bar or end_fraction > beats_per_bar:
+        raise ValueError("Le frazioni di battuta superano la battuta")
+
+    weights = {}
+    for bar_index in range(start_bar - 1, end_bar):
+        selected_start = start_fraction - 1 if bar_index == start_bar - 1 else Fraction(0)
+        selected_end = end_fraction - 1 if bar_index == end_bar - 1 else Fraction(beats_per_bar)
+        overlap = max(Fraction(0), selected_end - selected_start)
+        if overlap <= 0:
+            continue
+        intervals = normalize_shepard_pitch_sources(scale_intervals_by_bar[bar_index])
+        for interval in intervals:
+            pitch_class = (root % 12 + interval) % 12
+            weights[pitch_class] = weights.get(pitch_class, Fraction(0)) + overlap
+    if not weights:
+        raise ValueError("Nessuna altezza presente nel tratto selezionato")
+    return {
+        "root_midi": root,
+        "pitch_classes": sorted(weights),
+        "weights": {pitch: float(weight) for pitch, weight in weights.items()},
+        "interval_weights": {
+            ((pitch - root % 12) % 12): float(weight)
+            for pitch, weight in weights.items()
+        },
+    }
+
+
+def extract_shepard_chord_weights(
+    chord_slots,
+    bar_scales,
+    beats_per_bar=4,
+    start_bar=1,
+    end_bar=None,
+    start_beat=None,
+    end_beat=None,
+    chord_notes_by_slot=None,
+    root_midi=None,
+):
+    if not isinstance(chord_slots, (list, tuple)):
+        raise ValueError("chord_slots deve essere una sequenza")
+    if not isinstance(bar_scales, (list, tuple)):
+        raise ValueError("bar_scales deve essere una sequenza")
+    if len(chord_slots) != len(bar_scales):
+        raise ValueError("chord_slots e bar_scales devono avere la stessa lunghezza")
+    if (
+        isinstance(beats_per_bar, bool)
+        or not isinstance(beats_per_bar, (int, float))
+        or beats_per_bar <= 0
+    ):
+        raise ValueError("beats_per_bar deve essere maggiore di zero")
+    beats_per_bar = Fraction(beats_per_bar)
+    if isinstance(start_bar, bool) or not isinstance(start_bar, int) or start_bar < 1:
+        raise ValueError("start_bar deve essere una battuta valida")
+    if end_bar is None:
+        end_bar = len(chord_slots)
+    if isinstance(end_bar, bool) or not isinstance(end_bar, int):
+        raise ValueError("end_bar deve essere una battuta valida")
+    if end_bar < start_bar or end_bar > len(chord_slots):
+        raise ValueError("Intervallo di battute non valido")
+    start_fraction = Fraction(1) if start_beat is None else _parse_shepard_beats(
+        start_beat, beats_per_bar, "start_beat"
+    )
+    end_fraction = beats_per_bar if end_beat is None else _parse_shepard_beats(
+        end_beat, beats_per_bar, "end_beat"
+    )
+    if start_fraction < 1 or end_fraction < 1:
+        raise ValueError("Le frazioni di battuta devono iniziare da 1")
+    if start_fraction > beats_per_bar or end_fraction > beats_per_bar:
+        raise ValueError("Le frazioni di battuta superano la battuta")
+
+    weights = {}
+    first_chord_root = None
+    for bar_index in range(start_bar - 1, end_bar):
+        bar_start = (bar_index - (start_bar - 1)) * beats_per_bar
+        selected_start = start_fraction - 1 if bar_index == start_bar - 1 else Fraction(0)
+        selected_end = end_fraction - 1 if bar_index == end_bar - 1 else beats_per_bar
+        bar_scale = list(bar_scales[bar_index])
+        elapsed = Fraction(0)
+        for slot_index, slot in enumerate(chord_slots[bar_index]):
+            if slot is None:
+                continue
+            if not isinstance(slot, (list, tuple)) or len(slot) not in (3, 4):
+                raise ValueError("Dati accordo non validi")
+            degree, duration, pause = slot[:3]
+            alteration = slot[3] if len(slot) == 4 else 0
+            if (
+                isinstance(degree, bool)
+                or not isinstance(degree, int)
+                or not 0 <= degree < len(bar_scale) - 1
+            ):
+                raise ValueError("Grado accordo non valido")
+            if isinstance(alteration, int) is False or alteration not in (-1, 0, 1):
+                raise ValueError("Alterazione accordo non valida")
+            duration_beats = _parse_shepard_chord_fraction(duration, beats_per_bar)
+            pause_beats = (
+                Fraction(0)
+                if pause in ("Nessuna", None)
+                else _parse_shepard_chord_fraction(pause, beats_per_bar)
+            )
+            active_start = elapsed + pause_beats
+            active_end = active_start + duration_beats
+            elapsed = active_end
+            overlap_start = max(active_start, selected_start)
+            overlap_end = min(active_end, selected_end)
+            overlap = overlap_end - overlap_start
+            if overlap <= 0:
+                continue
+
+            root_pitch = bar_scale[degree] + alteration
+            if first_chord_root is None:
+                first_chord_root = root_pitch
+            key = (bar_index, slot_index)
+            if isinstance(chord_notes_by_slot, dict) and key in chord_notes_by_slot:
+                chord_pitches = chord_notes_by_slot[key]
+            else:
+                scale_size = len(bar_scale) - 1
+                chord_indices = (
+                    degree,
+                    min(degree + 2, scale_size - 1),
+                    min(degree + 4, scale_size - 1),
+                )
+                chord_pitches = [bar_scale[index] + alteration for index in chord_indices]
+            for pitch in chord_pitches:
+                if not isinstance(pitch, int) or not 0 <= pitch <= 127:
+                    continue
+                pitch_class = pitch % 12
+                weights[pitch_class] = weights.get(pitch_class, Fraction(0)) + overlap
+    if not weights:
+        raise ValueError("Nessun accordo utile nel tratto selezionato")
+    explicit_root = normalize_shepard_root(root_midi) if root_midi is not None else first_chord_root
+    if explicit_root is None:
+        raise ValueError("Non e stato trovato un accordo utile")
+    pitch_classes = sorted(weights)
+    interval_weights = {}
+    for pitch in pitch_classes:
+        interval = (pitch - explicit_root % 12) % 12
+        interval_weights[interval] = interval_weights.get(interval, Fraction(0)) + weights[pitch]
+    return {
+        "root_midi": explicit_root,
+        "pitch_classes": pitch_classes,
+        "weights": {pitch: float(weight) for pitch, weight in weights.items()},
+        "interval_weights": {
+            interval: float(weight)
+            for interval, weight in interval_weights.items()
+        },
+    }
+
+
 def transpose_chord_notes(chord_notes, semitone_offset):
     if not isinstance(semitone_offset, int) or semitone_offset not in (-1, 0, 1):
         raise ValueError("L'alterazione deve essere -1, 0 o 1 semitono")
@@ -491,6 +842,15 @@ class MusicHarmonizerApp:
         self.sequencer_paste_armed = False
         self.sequencer_rubato_target_ratio = None
         self.sequencer_rubato_degrees = None
+        self.sequencer_shepard_source_var = tk.StringVar(value="scala")
+        self.sequencer_shepard_direction_var = tk.StringVar(value="ascendente")
+        self.sequencer_shepard_min_velocity_var = tk.IntVar(value=12)
+        self.sequencer_shepard_max_velocity_var = tk.IntVar(value=120)
+        self.sequencer_shepard_center_var = tk.IntVar(value=0)
+        self.sequencer_shepard_spread_var = tk.StringVar(value="1.2")
+        self.sequencer_shepard_steps_var = tk.IntVar(value=16)
+        self.sequencer_shepard_preview_step_var = tk.IntVar(value=0)
+        self.sequencer_shepard_velocity_preview_var = tk.StringVar()
 
         self.sequencer_sections = ttk.Panedwindow(
             self.frame_sequencer, orient=tk.VERTICAL
@@ -789,6 +1149,170 @@ class MusicHarmonizerApp:
                     width=4,
                 ).grid(row=row, column=column, padx=4, sticky="w")
 
+        self.sequencer_shepard_controls_tab = ttk.Frame(
+            self.sequencer_control_tabs, padding=8
+        )
+        self.sequencer_control_tabs.add(
+            self.sequencer_shepard_controls_tab,
+            text="Dinamica Shepard",
+        )
+        ttk.Label(
+            self.sequencer_shepard_controls_tab,
+            text=(
+                "La velocity segue una campana che si sposta con la scala: "
+                "le ottave lontane dal centro sfumano."
+            ),
+            wraplength=900,
+            justify=tk.LEFT,
+        ).pack(fill=tk.X, pady=(0, 6))
+
+        curve_controls = ttk.LabelFrame(
+            self.sequencer_shepard_controls_tab,
+            text="Curva a campana",
+            padding=8,
+        )
+        curve_controls.pack(fill=tk.X, pady=(0, 6))
+        shepard_curve_fields = (
+            (
+                "Velocity minima",
+                self.sequencer_shepard_min_velocity_var,
+                1,
+                127,
+                "min_velocity",
+            ),
+            (
+                "Velocity massima",
+                self.sequencer_shepard_max_velocity_var,
+                1,
+                127,
+                "max_velocity",
+            ),
+            (
+                "Centro (ottava)",
+                self.sequencer_shepard_center_var,
+                -2,
+                2,
+                "center",
+            ),
+            (
+                "Ampiezza (ottave)",
+                self.sequencer_shepard_spread_var,
+                0.3,
+                3.0,
+                "spread",
+            ),
+        )
+        for column, (label, variable, lower, upper, name) in enumerate(
+            shepard_curve_fields
+        ):
+            field = ttk.Frame(curve_controls)
+            field.grid(row=0, column=column, sticky="w", padx=(0, 12))
+            ttk.Label(field, text=label).pack(anchor=tk.W)
+            spinbox_options = {
+                "from_": lower,
+                "to": upper,
+                "textvariable": variable,
+                "width": 8,
+            }
+            if name == "spread":
+                spinbox_options["increment"] = 0.1
+            spinbox = ttk.Spinbox(field, **spinbox_options)
+            spinbox.pack(anchor=tk.W)
+            setattr(self, f"sequencer_shepard_{name}_spinbox", spinbox)
+
+        generation_controls = ttk.LabelFrame(
+            self.sequencer_shepard_controls_tab,
+            text="Generazione ed esportazione",
+            padding=8,
+        )
+        generation_controls.pack(fill=tk.X, pady=(0, 6))
+        generation_fields = (
+            (
+                "Sorgente",
+                self.sequencer_shepard_source_var,
+                ("scala", "accordi", "entrambe"),
+                "source",
+            ),
+            (
+                "Direzione",
+                self.sequencer_shepard_direction_var,
+                ("ascendente", "discendente"),
+                "direction",
+            ),
+        )
+        for column, (label, variable, values, name) in enumerate(
+            generation_fields
+        ):
+            field = ttk.Frame(generation_controls)
+            field.grid(row=0, column=column, sticky="w", padx=(0, 12))
+            ttk.Label(field, text=label).pack(anchor=tk.W)
+            combo = ttk.Combobox(
+                field,
+                textvariable=variable,
+                values=values,
+                state="readonly",
+                width=14,
+            )
+            combo.pack(anchor=tk.W)
+            setattr(self, f"sequencer_shepard_{name}_combo", combo)
+
+        steps_field = ttk.Frame(generation_controls)
+        steps_field.grid(row=0, column=2, sticky="w", padx=(0, 12))
+        ttk.Label(steps_field, text="Numero di step").pack(anchor=tk.W)
+        self.sequencer_shepard_steps_spinbox = ttk.Spinbox(
+            steps_field,
+            from_=1,
+            to=32,
+            textvariable=self.sequencer_shepard_steps_var,
+            width=8,
+        )
+        self.sequencer_shepard_steps_spinbox.pack(anchor=tk.W)
+
+        preview_step_field = ttk.Frame(generation_controls)
+        preview_step_field.grid(row=0, column=3, sticky="w")
+        ttk.Label(preview_step_field, text="Step in anteprima").pack(anchor=tk.W)
+        self.sequencer_shepard_preview_step_spinbox = ttk.Spinbox(
+            preview_step_field,
+            from_=0,
+            to=15,
+            textvariable=self.sequencer_shepard_preview_step_var,
+            width=8,
+        )
+        self.sequencer_shepard_preview_step_spinbox.pack(anchor=tk.W)
+
+        preview = ttk.LabelFrame(
+            self.sequencer_shepard_controls_tab,
+            text="Velocity per ottava allo step selezionato",
+            padding=8,
+        )
+        preview.pack(fill=tk.X, pady=(0, 6))
+        self.sequencer_shepard_velocity_preview_label = ttk.Label(
+            preview,
+            textvariable=self.sequencer_shepard_velocity_preview_var,
+            anchor=tk.W,
+            justify=tk.LEFT,
+            wraplength=900,
+        )
+        self.sequencer_shepard_velocity_preview_label.pack(fill=tk.X)
+        self.sequencer_shepard_export_button = ttk.Button(
+            self.sequencer_shepard_controls_tab,
+            text="Esporta scala Shepard con questa dinamica",
+            command=self.save_sequencer_shepard_midi,
+        )
+        self.sequencer_shepard_export_button.pack(anchor=tk.E)
+
+        for variable in (
+            self.sequencer_shepard_min_velocity_var,
+            self.sequencer_shepard_max_velocity_var,
+            self.sequencer_shepard_center_var,
+            self.sequencer_shepard_spread_var,
+            self.sequencer_shepard_direction_var,
+            self.sequencer_shepard_steps_var,
+            self.sequencer_shepard_preview_step_var,
+        ):
+            variable.trace_add("write", self.update_shepard_velocity_preview)
+        self.update_shepard_velocity_preview()
+
         progression = ttk.LabelFrame(
             self.sequencer_sections,
             text=f"Progressione (fino a {SEQUENCER_MAX_CHORDS_PER_BAR} accordi per battuta)",
@@ -1044,6 +1568,16 @@ class MusicHarmonizerApp:
         ttk.Button(actions, text="⟳ Loop", command=self.loop_sequencer_bar).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="⏹ Ferma", command=self.ferma_riproduzione).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="💾 Esporta MIDI", command=self.save_sequencer).pack(side=tk.LEFT, padx=2)
+        ttk.Button(
+            actions,
+            text="⚙ Dinamica",
+            command=self.open_sequencer_shepard_dynamics,
+        ).pack(side=tk.LEFT, padx=2)
+        ttk.Button(
+            actions,
+            text="🎵 Esporta Shepard",
+            command=self.save_sequencer_shepard_midi,
+        ).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="Svuota melodia", command=self.clear_sequencer).pack(side=tk.LEFT, padx=2)
         ttk.Label(actions, text="Blu: scala · Verde chiaro: accordi").pack(side=tk.LEFT, padx=8)
         self.sequencer_status = ttk.Label(actions, text="Pronto", foreground="blue")
@@ -1356,6 +1890,128 @@ class MusicHarmonizerApp:
         if intervals[-1] != 12:
             intervals.append(12)
         return intervals
+
+    def extract_shepard_source(
+        self,
+        source="scala",
+        start_bar=1,
+        end_bar=None,
+        start_beat=None,
+        end_beat=None,
+        root_midi=None,
+        chord_slots=None,
+    ):
+        if source not in ("scala", "accordi", "entrambe"):
+            raise ValueError("source deve essere scala, accordi o entrambe")
+        if (
+            isinstance(self.sequencer_bars, bool)
+            or not isinstance(self.sequencer_bars, int)
+            or self.sequencer_bars < 1
+        ):
+            raise ValueError("Il sequencer non contiene battute valide")
+        if isinstance(start_bar, bool) or not isinstance(start_bar, int) or not 1 <= start_bar <= self.sequencer_bars:
+            raise ValueError("start_bar non valido")
+        if end_bar is None:
+            end_bar = self.sequencer_bars
+        if isinstance(end_bar, bool) or not isinstance(end_bar, int) or not start_bar <= end_bar <= self.sequencer_bars:
+            raise ValueError("end_bar non valido")
+
+        try:
+            numerator, denominator = self.get_sequencer_time_signature()
+        except (AttributeError, TypeError, tk.TclError, ValueError):
+            numerator, denominator = 4, 4
+        beats_per_bar = Fraction(numerator * 4, denominator)
+        bar_scales = [self.get_sequencer_scale(bar) for bar in range(self.sequencer_bars)]
+        key = getattr(self, "sequencer_key_var", None)
+        key_name = key.get() if key is not None else "C"
+        scale_root = (
+            normalize_shepard_root(root_midi)
+            if root_midi is not None
+            else self.C + self.note_names.index(key_name)
+        )
+        scale_data = None
+        chord_data = None
+
+        if source in ("scala", "entrambe"):
+            scale_intervals_by_bar = [
+                self.get_sequencer_scale_intervals(
+                    self.get_sequencer_scale_name(bar)
+                )
+                for bar in range(self.sequencer_bars)
+            ]
+            scale_data = extract_shepard_scale_weights(
+                scale_intervals_by_bar,
+                scale_root,
+                beats_per_bar=float(beats_per_bar),
+                start_bar=start_bar,
+                end_bar=end_bar,
+                start_beat=start_beat,
+                end_beat=end_beat,
+            )
+
+        if source in ("accordi", "entrambe"):
+            if chord_slots is None:
+                chord_slots = self.get_sequencer_chord_slots()
+            chord_notes_by_slot = {}
+            open_voicing = self.get_sequencer_open_voicing()
+            armonia = "terze"
+            for bar in range(start_bar - 1, end_bar):
+                for slot_index, slot in enumerate(chord_slots[bar]):
+                    if slot is None:
+                        continue
+                    degree = slot[0]
+                    alteration = slot[3] if len(slot) == 4 else 0
+                    root_pitch = bar_scales[bar][degree] + alteration
+                    chord_pitches = transpose_chord_notes(
+                        self.build_chord_notes(
+                            bar_scales[bar][degree],
+                            armonia,
+                            3,
+                            bar_scales[bar],
+                            open_voicing=open_voicing,
+                        ),
+                        alteration,
+                    )
+                    chord_notes_by_slot[(bar, slot_index)] = chord_pitches
+                    if root_pitch < 0 or root_pitch > 127:
+                        raise ValueError("L'accordo contiene una nota fuori dal range MIDI")
+            chord_data = extract_shepard_chord_weights(
+                chord_slots,
+                bar_scales,
+                beats_per_bar=float(beats_per_bar),
+                start_bar=start_bar,
+                end_bar=end_bar,
+                start_beat=start_beat,
+                end_beat=end_beat,
+                chord_notes_by_slot=chord_notes_by_slot,
+                root_midi=root_midi,
+            )
+
+        if source == "scala":
+            result = dict(scale_data)
+            result["source"] = "scala"
+            return result
+        if source == "accordi":
+            result = dict(chord_data)
+            result["source"] = "accordi"
+            return result
+
+        combined_weights = {}
+        for pitch_class, weight in scale_data["weights"].items():
+            combined_weights[pitch_class] = combined_weights.get(pitch_class, 0.0) + weight
+        for pitch_class, weight in chord_data["weights"].items():
+            combined_weights[pitch_class] = combined_weights.get(pitch_class, 0.0) + weight
+        root = normalize_shepard_root(root_midi) if root_midi is not None else scale_root
+        return {
+            "source": "entrambe",
+            "root_midi": root,
+            "pitch_classes": sorted(combined_weights),
+            "weights": combined_weights,
+            "interval_weights": {
+                ((pitch - root % 12) % 12): weight
+                for pitch, weight in combined_weights.items()
+            },
+        }
 
     @staticmethod
     def get_sequencer_scale_degree_names(intervals):
@@ -4555,6 +5211,199 @@ class MusicHarmonizerApp:
                 pygame.mixer.music.unload()
         else:
             self.label_status_pers.config(text="⚠️ Audio non disponibile", foreground="orange")
+
+    def genera_midi_shepard(
+        self,
+        start_bar=1,
+        end_bar=None,
+        start_beat=None,
+        end_beat=None,
+        source="scala",
+        direction="ascendente",
+        steps=16,
+        step_semitones=1,
+        octave_offsets=(-2, -1, 0, 1, 2),
+        central_octave=0,
+        spread=1.2,
+        min_vel=12,
+        max_vel=120,
+        bpm=90,
+        step_ticks=None,
+        root_midi=None,
+        nome="scala_shepard",
+        chord_slots=None,
+    ):
+        if not 40 <= bpm <= 200:
+            raise ValueError("Il BPM deve essere compreso tra 40 e 200")
+        if step_ticks is None:
+            step_ticks = self.TPB // 4
+        if (
+            isinstance(step_ticks, bool)
+            or not isinstance(step_ticks, int)
+            or step_ticks < 1
+        ):
+            raise ValueError("step_ticks deve essere un intero maggiore di zero")
+
+        extracted = self.extract_shepard_source(
+            source=source,
+            start_bar=start_bar,
+            end_bar=end_bar,
+            start_beat=start_beat,
+            end_beat=end_beat,
+            root_midi=root_midi,
+            chord_slots=chord_slots,
+        )
+        pitch_sources = extracted["pitch_classes"]
+        sequence = generate_shepard_sequence(
+            extracted["root_midi"],
+            pitch_sources,
+            steps,
+            direction=direction,
+            step_semitones=step_semitones,
+            octave_offsets=octave_offsets,
+            central_octave=central_octave,
+            spread=spread,
+            min_vel=min_vel,
+            max_vel=max_vel,
+        )
+
+        mid = MidiFile(type=1, ticks_per_beat=self.TPB)
+        tempo_track = MidiTrack()
+        tempo_track.append(MetaMessage("set_tempo", tempo=bpm2tempo(bpm), time=0))
+        tempo_track.append(MetaMessage("track_name", name="Scala Shepard", time=0))
+        track = MidiTrack()
+        track.append(MetaMessage("track_name", name="Note Shepard", time=0))
+        track.append(Message("program_change", program=0, time=0))
+        mid.tracks.extend((tempo_track, track))
+
+        for step_notes in sequence:
+            for midi_note, velocity in step_notes:
+                track.append(
+                    Message(
+                        "note_on",
+                        note=midi_note,
+                        velocity=velocity,
+                        time=0,
+                    )
+                )
+            if step_notes:
+                track.append(
+                    Message(
+                        "note_off",
+                        note=step_notes[0][0],
+                        velocity=0,
+                        time=step_ticks,
+                    )
+                )
+                for midi_note, _ in step_notes[1:]:
+                    track.append(
+                        Message(
+                            "note_off",
+                            note=midi_note,
+                            velocity=0,
+                            time=0,
+                        )
+                    )
+
+        safe_name = "".join(
+            character if character.isalnum() or character in ("-", "_") else "_"
+            for character in str(nome)
+        ).strip("_") or "scala_shepard"
+        temp_directory = getattr(self, "_temp_directory", None)
+        if temp_directory is None:
+            temp_directory = tempfile.TemporaryDirectory(prefix="music-harmonizer-shepard-")
+            self._temp_directory = temp_directory
+        filename = os.path.join(
+            temp_directory.name,
+            f"{safe_name}_{bpm}_{source}.mid",
+        )
+        mid.save(filename)
+        return filename
+
+    def open_sequencer_shepard_dynamics(self):
+        self.sequencer_control_tabs.select(self.sequencer_shepard_controls_tab)
+
+    def update_shepard_velocity_preview(self, *_):
+        try:
+            steps = int(self.sequencer_shepard_steps_var.get())
+            if not 1 <= steps <= 32:
+                raise ValueError("Il numero di step deve essere compreso tra 1 e 32")
+            step_index = int(self.sequencer_shepard_preview_step_var.get())
+            if not 0 <= step_index < steps:
+                step_index = min(max(step_index, 0), steps - 1)
+                self.sequencer_shepard_preview_step_var.set(step_index)
+            self.sequencer_shepard_preview_step_spinbox.configure(to=steps - 1)
+
+            direction = self.sequencer_shepard_direction_var.get()
+            direction_sign = 1 if direction == "ascendente" else -1
+            preview_root = 60 - direction_sign * step_index
+            octave_velocities = dict(
+                generate_shepard_step(
+                    preview_root,
+                    [0],
+                    step_index=step_index,
+                    direction=direction,
+                    octave_offsets=(-2, -1, 0, 1, 2),
+                    central_octave=int(self.sequencer_shepard_center_var.get()),
+                    spread=float(self.sequencer_shepard_spread_var.get()),
+                    min_vel=int(self.sequencer_shepard_min_velocity_var.get()),
+                    max_vel=int(self.sequencer_shepard_max_velocity_var.get()),
+                )
+            )
+            base_note = preview_root + direction_sign * step_index
+            profile = " · ".join(
+                f"{octave:+d}: {octave_velocities[base_note + octave * 12]}"
+                for octave in (-2, -1, 0, 1, 2)
+            )
+            self.sequencer_shepard_velocity_preview_var.set(
+                f"Step {step_index + 1}/{steps} — ottave (−2…+2): {profile}"
+            )
+        except (ValueError, tk.TclError) as exc:
+            self.sequencer_shepard_velocity_preview_var.set(
+                f"Parametri non validi: {exc}"
+            )
+
+    def save_sequencer_shepard_midi(self):
+        try:
+            source_var = getattr(self, "sequencer_shepard_source_var", None)
+            direction_var = getattr(self, "sequencer_shepard_direction_var", None)
+            source = source_var.get() if source_var is not None else "scala"
+            direction = direction_var.get() if direction_var is not None else "ascendente"
+            min_velocity_var = getattr(
+                self, "sequencer_shepard_min_velocity_var", None
+            )
+            max_velocity_var = getattr(
+                self, "sequencer_shepard_max_velocity_var", None
+            )
+            center_var = getattr(self, "sequencer_shepard_center_var", None)
+            spread_var = getattr(self, "sequencer_shepard_spread_var", None)
+            steps_var = getattr(self, "sequencer_shepard_steps_var", None)
+            filename = filedialog.asksaveasfilename(
+                defaultextension=".mid",
+                filetypes=[("MIDI", "*.mid")],
+                initialfile="scala_shepard.mid",
+            )
+            if not filename:
+                return
+            generated = self.genera_midi_shepard(
+                source=source,
+                direction=direction,
+                min_vel=int(min_velocity_var.get()) if min_velocity_var is not None else 12,
+                max_vel=int(max_velocity_var.get()) if max_velocity_var is not None else 120,
+                central_octave=int(center_var.get()) if center_var is not None else 0,
+                spread=float(spread_var.get()) if spread_var is not None else 1.2,
+                steps=int(steps_var.get()) if steps_var is not None else 16,
+                nome=os.path.splitext(os.path.basename(filename))[0],
+                bpm=float(self.sequencer_bpm_var.get()),
+            )
+            if generated:
+                shutil.copyfile(generated, filename)
+                self.sequencer_status.config(
+                    text="Scala Shepard esportata",
+                    foreground="green",
+                )
+        except (OSError, ValueError, tk.TclError) as exc:
+            messagebox.showerror("Errore MIDI Shepard", str(exc))
 
     def genera_midi(self, tono, scala, nome, bpm, armonia, voices=1):
         try:
