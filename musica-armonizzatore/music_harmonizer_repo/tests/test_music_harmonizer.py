@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import music_harmonizer
 import pitch_timing
+import sequencer_midi
 
 
 def test_compute_progressive_durations_ms_supports_1_5_and_24_steps():
@@ -155,7 +156,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             self.assertEqual(len(app.predefined_sections.panes()), 4)
             self.assertEqual(len(app.personal_sections.panes()), 3)
             self.assertEqual(len(app.personal_input_sections.panes()), 4)
-            self.assertEqual(len(app.sequencer_sections.panes()), 5)
+            self.assertEqual(len(app.sequencer_sections.panes()), 3)
         finally:
             if app is None:
                 root.destroy()
@@ -401,6 +402,25 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         root.withdraw()
         app = music_harmonizer.MusicHarmonizerApp(root)
         try:
+            control_tabs = app.sequencer_control_tabs
+            tab_ids = control_tabs.tabs()
+            self.assertEqual(
+                [control_tabs.tab(tab_id, "text") for tab_id in tab_ids],
+                [
+                    "Impostazioni",
+                    "Timing rubato",
+                    "Scale in uso",
+                    "Output MIDI",
+                ],
+            )
+            self.assertEqual(
+                app.get_sequencer_midi_output_config(),
+                sequencer_midi.DEFAULT_MIDI_OUTPUTS,
+            )
+            top_level_panes = app.sequencer_sections.panes()
+            self.assertIn(str(control_tabs), top_level_panes)
+            self.assertIn(str(app.sequencer_progression_page.master), top_level_panes)
+            self.assertIn(str(app.sequencer_grid_frame.master), top_level_panes)
             packed_frames = app.sequencer_grid_frame.master.pack_slaves()
             self.assertLess(
                 packed_frames.index(app.sequencer_actions_frame),
@@ -410,13 +430,31 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             self.assertEqual(len(app.sequencer_chord_combos), 4)
             self.assertEqual(app.sequencer_note_duration_var.get(), "1/16")
             self.assertEqual(
-                app.sequencer_custom_scale_var.get(), "1 2 3 4 5 6 7 8"
+                app.sequencer_custom_scale_var.get(), "1 2 3 4 5 6 7"
+            )
+            self.assertEqual(len(app.sequencer_scale_vars), 4)
+            self.assertEqual(
+                [len(value.get().split()) for value in app.sequencer_scale_structure_vars],
+                [7, 7, 7, 7],
+            )
+            self.assertTrue(
+                all(
+                    "personale" not in combo["values"]
+                    for combo in app.sequencer_scale_combos
+                )
             )
             app.sequencer_scale_var.set("dorica")
             self.assertEqual(
                 app.sequencer_custom_scale_var.get(),
-                "1 2 3b 4 5 6 7b 8",
+                "1 2 3b 4 5 6 7b",
             )
+            self.assertEqual(
+                app.sequencer_scale_structure_vars[0].get(),
+                "1 2 3b 4 5 6 7b",
+            )
+            app.apply_sequencer_custom_scale()
+            self.assertEqual(app.sequencer_scale_var.get(), "dorica")
+            self.assertNotIn("personale", app.sequencer_scale_combos[0]["values"])
 
             app.sequencer_custom_scale_var.set("1 2 3b 4 5 6b 7b")
             app.apply_sequencer_custom_scale()
@@ -424,6 +462,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             self.assertEqual(app.sequencer_scale_var.get(), "personale")
             self.assertEqual(app.sequencer_custom_scale_intervals, [0, 2, 3, 5, 7, 8, 10])
             self.assertEqual(len(app.get_sequencer_scale()), 8)
+            self.assertIn("personale", app.sequencer_scale_combos[0]["values"])
 
             app.change_sequencer_page(1)
             self.assertEqual(app.sequencer_page, 1)
@@ -432,6 +471,106 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 app.change_sequencer_page(1)
             self.assertEqual(app.sequencer_page, 7)
             self.assertEqual(app.sequencer_page_label.cget("text"), "Battute 29–32 / 32")
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_sequencer_scale_assignments_apply_ranges_and_last_rule_wins(self):
+        assignments = music_harmonizer.MusicHarmonizerApp.parse_sequencer_scale_assignments(
+            "sc1 1 2 3 4; sc2 4t8 sc0 4",
+            32,
+        )
+        self.assertEqual(
+            assignments,
+            {1: 1, 2: 1, 3: 1, 4: 0, 5: 2, 6: 2, 7: 2, 8: 2},
+        )
+        with self.assertRaises(ValueError):
+            music_harmonizer.MusicHarmonizerApp.parse_sequencer_scale_assignments(
+                "sc1 1t33", 32
+            )
+        with self.assertRaises(ValueError):
+            music_harmonizer.MusicHarmonizerApp.parse_sequencer_scale_assignments(
+                "sc1 1t4 sc2", 32
+            )
+
+    def test_sequencer_scale_structures_always_have_seven_degree_slots(self):
+        major = music_harmonizer.MusicHarmonizerApp.format_sequencer_scale_degrees(
+            [0, 2, 4, 5, 7, 9, 11, 12]
+        )
+        pentatonic = music_harmonizer.MusicHarmonizerApp.format_sequencer_scale_degrees(
+            [0, 2, 4, 7, 9, 12]
+        )
+        bebop = music_harmonizer.MusicHarmonizerApp.format_sequencer_scale_degrees(
+            [0, 2, 4, 5, 7, 9, 10, 11, 12]
+        )
+        self.assertEqual(major, "1 2 3 4 5 6 7")
+        self.assertEqual(pentatonic, "1 2 3 — 5 6 —")
+        self.assertEqual(bebop, "1 2 3 4 5 6 7b/7")
+        self.assertTrue(all(len(scale.split()) == 7 for scale in (
+            major, pentatonic, bebop
+        )))
+
+    def test_sequencer_text_chords_use_the_assigned_scale_and_accidentals(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            app.sequencer_scale_assignment_id_var.set("sc1")
+            app.sequencer_scale_assignment_bars_var.set("1")
+            app.add_sequencer_scale_assignment_rule()
+            self.assertIn(
+                "1: sc1",
+                app.sequencer_scale_assignment_preview_var.get(),
+            )
+            self.assertIn(
+                "sc1 · Minore Naturale · 1 2 3b 4 5 6b 7b",
+                app.sequencer_scale_assignment_preview_var.get(),
+            )
+            app.apply_sequencer_scale_assignments()
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(3#)",
+            ):
+                app.enter_sequencer_text_progression()
+
+            self.assertEqual(app.get_sequencer_scale_name(0), "minore_naturale")
+            self.assertIn(
+                "sc1 · Minore Naturale · 1 2 3b 4 5 6b 7b",
+                app.sequencer_bar_scale_labels[0].cget("text"),
+            )
+            progression = app.get_sequencer_chord_slots()
+            self.assertEqual((progression[0][0][0], progression[0][0][3]), (2, 1))
+            app.build_sequencer_midi(
+                "C",
+                "maggiore",
+                100,
+                app.get_sequencer_chord_degrees(),
+                set(),
+                chord_slots=progression,
+                bar_scales=[
+                    app.get_sequencer_scale(bar)
+                    for bar in range(app.sequencer_bars)
+                ],
+            )
+            first_chord = app.sequencer_channel_metadata["Accordi"][0]
+            self.assertEqual(first_chord["root_note"], 64)
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_rock_mixolydian_preset_selects_its_mode(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            app.sequencer_preset_var.set("Rock mixolidio: I–♭VII–IV–I")
+            app.apply_sequencer_harmonic_preset()
+            self.assertEqual(app.sequencer_scale_var.get(), "misolidia")
+            self.assertEqual(app.get_sequencer_chord_degrees()[:4], [0, 6, 3, 0])
         finally:
             with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
                 "music_harmonizer.pygame.mixer.music.unload"
@@ -628,6 +767,16 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         self.assertIsNone(app.sequencer_selection_box)
         redraw.assert_called_once()
 
+        app.sequencer_octave_var.get.return_value = "-1"
+        with patch.object(app, "redraw_sequencer_grid"):
+            app.change_sequencer_octave()
+        self.assertEqual((app.sequencer_low_note, app.sequencer_high_note), (0, 23))
+
+        app.sequencer_octave_var.get.return_value = "8"
+        with patch.object(app, "redraw_sequencer_grid"):
+            app.change_sequencer_octave()
+        self.assertEqual((app.sequencer_low_note, app.sequencer_high_note), (108, 127))
+
     def test_sequencer_mouse_selection_copies_and_pastes_notes(self):
         app = self.make_app_without_tk()
         app.sequencer_canvas = Mock()
@@ -657,8 +806,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             return Mock(
                 x=44 + step * app.sequencer_cell_width + 7,
                 y=(
-                    26
-                    + (app.sequencer_high_note - pitch)
+                    (app.sequencer_high_note - pitch)
                     * app.sequencer_cell_height
                     + 11
                 ),
@@ -699,6 +847,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         app.sequencer_selection_current = (2, 60)
         app.sequencer_status = Mock()
         app.sequencer_page = 0
+        app.sequencer_bar_scales = {1: 1, 2: 2, 3: 3, 5: 2, 8: 3}
 
         class TestVariable:
             def __init__(self, value):
@@ -745,11 +894,19 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         app.validate_sequencer_chord_timing = Mock()
 
         self.assertEqual(
+            app.parse_sequencer_copy_paste_command("c1t2 v3t4", 8),
+            ((1, 2), (3, 4)),
+        )
+        self.assertEqual(
             app.parse_sequencer_copy_paste_command("c1t2 v2t4", 8),
             ((1, 2), (2, 4)),
         )
         app.copy_paste_sequencer_bars((1, 2), (2, 4))
 
+        self.assertEqual(
+            app.sequencer_bar_scales,
+            {1: 1, 2: 1, 3: 2, 4: 1, 5: 2, 8: 3},
+        )
         self.assertEqual(
             app.sequencer_notes,
             {(2, 60), (18, 60), (33, 64), (50, 60), (65, 55), (98, 70)},
@@ -782,10 +939,30 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         self.assertIn((98, 60), app.sequencer_notes)
         self.assertNotIn((98, 70), app.sequencer_notes)
         self.assertEqual(app.sequencer_chord_slot_vars[0][6].get(), "5b - Gb")
+        self.assertEqual(app.sequencer_bar_scales[7], 1)
+        app.copy_paste_sequencer_bars((6, 6), (8, 8))
+        self.assertNotIn(8, app.sequencer_bar_scales)
         with self.assertRaises(ValueError):
             app.parse_sequencer_copy_paste_command("c0t2 v3t4", 8)
         with self.assertRaises(ValueError):
             app.parse_sequencer_copy_paste_command("c1t2", 8)
+
+        single_bar_ranges = app.parse_sequencer_copy_paste_command("c1 v2", 8)
+        self.assertEqual(single_bar_ranges, ((1, 1), (2, 2)))
+        app.sequencer_notes = {
+            note for note in app.sequencer_notes if not 16 <= note[0] < 32
+        }
+        app.sequencer_note_lengths = {
+            note: length
+            for note, length in app.sequencer_note_lengths.items()
+            if not 16 <= note[0] < 32
+        }
+        app.sequencer_chord_slot_vars[0][1].set("—")
+        app.sequencer_bar_scales.pop(2, None)
+        app.copy_paste_sequencer_bars(*single_bar_ranges)
+        self.assertIn((18, 60), app.sequencer_notes)
+        self.assertEqual(app.sequencer_chord_slot_vars[0][1].get(), "5b - Gb")
+        self.assertEqual(app.sequencer_bar_scales[2], 1)
 
     def test_note_parser_rejects_malformed_or_out_of_order_input(self):
         app = self.make_app_without_tk()
@@ -942,6 +1119,204 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             saved_midi = music_harmonizer.MidiFile(path)
             self.assertEqual(len(saved_midi.tracks), 3)
             self.assertEqual(saved_midi.ticks_per_beat, 480)
+
+    def test_sequencer_midi_output_resolves_roles_and_fallback(self):
+        outputs = sequencer_midi.DEFAULT_MIDI_OUTPUTS
+        expected = (
+            (21, "Basso", 1, 33),
+            (60, "Chitarra", 2, 27),
+            (72, "Fiati", 3, 56),
+            (84, "Archi", 4, 40),
+            (127, "Chitarra", 2, 27),
+        )
+        for note, expected_role, expected_channel, expected_program in expected:
+            with self.subTest(note=note):
+                role, output = sequencer_midi.resolve_midi_output(note, outputs)
+                self.assertEqual(role, expected_role)
+                self.assertEqual(output.channel, expected_channel)
+                self.assertEqual(output.program, expected_program)
+
+        chord_role, chord_output = sequencer_midi.resolve_midi_output(
+            21, outputs, role="Accordi"
+        )
+        self.assertEqual(chord_role, "Accordi")
+        self.assertEqual(chord_output.channel, 0)
+        self.assertEqual(len({output.channel for output in outputs.values()}), 5)
+        self.assertNotIn(9, {output.channel for output in outputs.values()})
+        with self.assertRaisesRegex(ValueError, "0 e 127"):
+            sequencer_midi.resolve_midi_output(128, outputs)
+
+        invalid_outputs = dict(outputs)
+        invalid_outputs["Fiati"] = sequencer_midi.MidiOutputConfig(
+            channel=9,
+            program=56,
+            octave_min=5,
+            octave_max=5,
+        )
+        with self.assertRaisesRegex(ValueError, "escluso il 10"):
+            sequencer_midi.validate_midi_output_config(invalid_outputs)
+
+    def test_general_midi_instrument_map_supports_lookup_and_formatting(self):
+        self.assertEqual(len(sequencer_midi.GENERAL_MIDI_INSTRUMENTS), 128)
+        self.assertEqual(len(set(sequencer_midi.GENERAL_MIDI_INSTRUMENTS)), 128)
+        self.assertEqual(len(sequencer_midi.GENERAL_MIDI_PROGRAMS), 128)
+        for program in range(128):
+            with self.subTest(program=program):
+                instrument = sequencer_midi.get_general_midi_instrument_name(
+                    program
+                )
+                self.assertEqual(
+                    sequencer_midi.get_general_midi_program(instrument),
+                    program,
+                )
+                self.assertEqual(
+                    sequencer_midi.get_general_midi_program(
+                        sequencer_midi.format_general_midi_program(program)
+                    ),
+                    program,
+                )
+        self.assertEqual(
+            sequencer_midi.get_general_midi_program("Acoustic Grand Piano"),
+            0,
+        )
+        self.assertEqual(
+            sequencer_midi.get_general_midi_program("127 - Gunshot"),
+            127,
+        )
+        self.assertEqual(
+            sequencer_midi.get_general_midi_instrument_name(73),
+            "Flute",
+        )
+        self.assertEqual(
+            sequencer_midi.format_general_midi_program(40),
+            "40 - Violin",
+        )
+        self.assertEqual(
+            sequencer_midi.get_general_midi_program(
+                sequencer_midi.format_general_midi_program(56)
+            ),
+            56,
+        )
+        with self.assertRaisesRegex(ValueError, "0 e 127"):
+            sequencer_midi.validate_general_midi_program(128)
+        with self.assertRaises(ValueError):
+            sequencer_midi.get_general_midi_program("Not a GM instrument")
+
+    def test_sequencer_output_midi_selects_instrument_per_role(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            selections = {
+                "Accordi": 40,
+                "Basso": 32,
+                "Chitarra": 24,
+                "Fiati": 73,
+                "Archi": 48,
+            }
+            for role, program in selections.items():
+                app.sequencer_midi_output_vars[role]["program"].set(
+                    sequencer_midi.format_general_midi_program(program)
+                )
+            config = app.get_sequencer_midi_output_config()
+            self.assertEqual(
+                {role: output.program for role, output in config.items()},
+                selections,
+            )
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_sequencer_midi_uses_role_programs_and_balanced_channels(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 4
+        app.sequencer_steps_per_bar = 16
+        app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
+        selected_programs = {
+            "Accordi": 40,
+            "Basso": 32,
+            "Chitarra": 24,
+            "Fiati": 73,
+            "Archi": 48,
+        }
+        selected_outputs = {
+            role: sequencer_midi.MidiOutputConfig(
+                channel=output.channel,
+                program=selected_programs[role],
+                octave_min=output.octave_min,
+                octave_max=output.octave_max,
+            )
+            for role, output in sequencer_midi.DEFAULT_MIDI_OUTPUTS.items()
+        }
+        melody_notes = {
+            (0, 21),
+            (1, 60),
+            (2, 72),
+            (3, 84),
+            (4, 127),
+        }
+
+        midi = app.build_sequencer_midi(
+            "C",
+            "maggiore",
+            100,
+            [0, 4, 5, 3],
+            melody_notes,
+            midi_output_config=selected_outputs,
+        )
+
+        chord_programs = [
+            message
+            for message in midi.tracks[1]
+            if message.type == "program_change"
+        ]
+        self.assertEqual(
+            [(message.channel, message.program) for message in chord_programs],
+            [(0, selected_programs["Accordi"])],
+        )
+        melody_programs = [
+            message
+            for message in midi.tracks[2]
+            if message.type == "program_change"
+        ]
+        self.assertEqual(
+            {message.channel: message.program for message in melody_programs},
+            {
+                selected_outputs[role].channel: selected_programs[role]
+                for role in ("Basso", "Chitarra", "Fiati", "Archi")
+            },
+        )
+
+        chord_events = [
+            message
+            for message in midi.tracks[1]
+            if message.type in ("note_on", "note_off")
+        ]
+        self.assertTrue(all(message.channel == 0 for message in chord_events))
+        expected_channels = {21: 1, 60: 2, 72: 3, 84: 4, 127: 2}
+        melody_events = [
+            message
+            for message in midi.tracks[2]
+            if message.type in ("note_on", "note_off")
+        ]
+        for pitch, channel in expected_channels.items():
+            matching_events = [
+                message
+                for message in melody_events
+                if message.note == pitch and message.channel == channel
+            ]
+            self.assertEqual(
+                [message.type for message in matching_events].count("note_on"),
+                1,
+            )
+            self.assertEqual(
+                [message.type for message in matching_events].count("note_off"),
+                1,
+            )
 
     def test_phase_alignment_metadata_uses_a4_reference_and_integer_cycles(self):
         app = self.make_app_without_tk()
@@ -1442,7 +1817,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             21,
         )
 
-    def test_sequencer_midi_exports_sixteen_chords_in_one_bar(self):
+    def test_sequencer_midi_exports_eight_chords_in_one_bar(self):
         app = self.make_app_without_tk()
         app.C = 60
         app.TPB = 480
@@ -1450,10 +1825,10 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         app.sequencer_steps_per_bar = 16
         app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
         chord_slots = [
-            [(slot % 7, "1/16", "Nessuna") for slot in range(16)],
-            [(4, "1/1", "Nessuna")] + [None] * 15,
-            [(5, "1/1", "Nessuna")] + [None] * 15,
-            [(3, "1/1", "Nessuna")] + [None] * 15,
+            [(slot % 7, "1/16", "Nessuna") for slot in range(8)],
+            [(4, "1/1", "Nessuna")] + [None] * 7,
+            [(5, "1/1", "Nessuna")] + [None] * 7,
+            [(3, "1/1", "Nessuna")] + [None] * 7,
         ]
 
         app.build_sequencer_midi(
@@ -1470,10 +1845,10 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             for item in app.sequencer_channel_metadata["Accordi"]
             if item["bar"] == 1
         ]
-        self.assertEqual(len(first_bar), 16)
-        self.assertEqual([item["slot"] for item in first_bar], list(range(1, 17)))
-        self.assertEqual([item["duration_ticks"] for item in first_bar], [120] * 16)
-        self.assertEqual(sum(item["duration_ticks"] for item in first_bar), 480 * 4)
+        self.assertEqual(len(first_bar), 8)
+        self.assertEqual([item["slot"] for item in first_bar], list(range(1, 9)))
+        self.assertEqual([item["duration_ticks"] for item in first_bar], [120] * 8)
+        self.assertEqual(sum(item["duration_ticks"] for item in first_bar), 960)
 
     def test_sequencer_midi_rejects_overlong_multi_chord_bar(self):
         app = self.make_app_without_tk()
@@ -1600,7 +1975,9 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             )
             for slot in range(8):
                 self.assertTrue(
-                    app.sequencer_canvas.find_withtag(f"chord_slot_0_{slot}")
+                    app.sequencer_chord_timeline_canvas.find_withtag(
+                        f"chord_slot_0_{slot}"
+                    )
                 )
             self.assertEqual(
                 [slot[0] for slot in progression[1][:2]],
@@ -1656,6 +2033,46 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 len(app.parse_sequencer_text_progression(all_bars)),
                 app.sequencer_bars,
             )
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
+    def test_sequencer_cadence_altered_notes_use_saturated_green_per_page(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            app.sequencer_cadence_var.set("Approccio cromatico misto: # e b")
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(1 2# 3 4 4# 5 5b 1)",
+            ):
+                app.enter_sequencer_cadence_preset()
+            app.sequencer_notes.update({(0, 66), (1, 67)})
+            app.sequencer_note_lengths.update({(0, 66): 1, (1, 67): 1})
+            app.redraw_sequencer_grid()
+
+            def note_color(step, pitch):
+                item = app.sequencer_canvas.find_withtag(f"note_{step}_{pitch}")
+                self.assertTrue(item)
+                return app.sequencer_canvas.itemcget(item[0], "fill")
+
+            self.assertEqual(note_color(0, 66), "#14532d")
+            self.assertEqual(note_color(1, 67), "#35966a")
+
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="5(1 5b)",
+            ):
+                app.enter_sequencer_text_progression()
+            app.sequencer_notes.update({(64, 66), (65, 67)})
+            app.sequencer_note_lengths.update({(64, 66): 1, (65, 67): 1})
+            app.redraw_sequencer_grid()
+            self.assertEqual(app.sequencer_page, 1)
+            self.assertEqual(note_color(64, 66), "#14532d")
+            self.assertEqual(note_color(65, 67), "#35966a")
         finally:
             with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
                 "music_harmonizer.pygame.mixer.music.unload"
@@ -1727,13 +2144,13 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             ), patch("music_harmonizer.pygame.mixer.quit"):
                 app.close()
 
-    def test_sequencer_text_progression_accepts_sixteen_chords_and_rejects_more(self):
-        accepted = " ".join(["1"] * 16)
+    def test_sequencer_text_progression_accepts_eight_chords_and_rejects_more(self):
+        accepted = " ".join(["1"] * 8)
         parsed = music_harmonizer.MusicHarmonizerApp.parse_sequencer_text_progression(
             f"1({accepted})"
         )
-        self.assertEqual(len(parsed[0][1]), 16)
-        rejected = " ".join(["1"] * 17)
+        self.assertEqual(len(parsed[0][1]), 8)
+        rejected = " ".join(["1"] * 9)
         with self.assertRaisesRegex(ValueError, "supera il limite"):
             music_harmonizer.MusicHarmonizerApp.parse_sequencer_text_progression(
                 f"1({rejected})"
@@ -1808,6 +2225,74 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 "1t2(1) 2(3)"
             )
 
+    def test_sequencer_text_melody_uses_selected_octave_and_midi_limits(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = None
+        try:
+            with patch(
+                "music_harmonizer.pygame.mixer.init",
+                side_effect=Exception("audio unavailable"),
+            ):
+                app = music_harmonizer.MusicHarmonizerApp(root)
+
+            app.sequencer_octave_var.set("0")
+            app.change_sequencer_octave()
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(1 6 8)",
+            ):
+                app.enter_sequencer_text_melody()
+            pitches = sorted(pitch for _, pitch in app.sequencer_notes)
+            self.assertEqual(pitches, [12, 21, 24])
+            self.assertEqual((app.sequencer_low_note, app.sequencer_high_note), (12, 35))
+            self.assertEqual(
+                [app.get_note_name(pitch) for pitch in pitches],
+                ["C0", "A0", "C1"],
+            )
+
+            app.sequencer_octave_var.set("-1")
+            app.change_sequencer_octave()
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(1)",
+            ):
+                app.enter_sequencer_text_melody()
+            self.assertEqual(app.sequencer_notes, {(0, 0)})
+            self.assertEqual(app.get_note_name(0), "C-1")
+
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(1b)",
+            ):
+                app.enter_sequencer_text_melody()
+            self.assertEqual(app.sequencer_notes, {(0, 0)})
+            self.assertIn("fuori dall'intervallo MIDI", app.sequencer_status.cget("text"))
+
+            app.sequencer_octave_var.set("8")
+            app.change_sequencer_octave()
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(1 12)",
+            ):
+                app.enter_sequencer_text_melody()
+            self.assertEqual(app.sequencer_notes, {(0, 108), (8, 127)})
+            self.assertEqual((app.sequencer_low_note, app.sequencer_high_note), (108, 127))
+
+            with patch(
+                "music_harmonizer.simpledialog.askstring",
+                return_value="1(13)",
+            ):
+                app.enter_sequencer_text_melody()
+            self.assertEqual(app.sequencer_notes, {(0, 108), (8, 127)})
+            self.assertIn("fuori dall'intervallo MIDI", app.sequencer_status.cget("text"))
+            self.assertTrue(all(0 <= pitch <= 127 for _, pitch in app.sequencer_notes))
+        finally:
+            if app is None:
+                root.destroy()
+            else:
+                app.close()
+
     def test_sequencer_text_melody_repeats_bebop_degrees_across_octaves(self):
         root = tk.Tk()
         root.withdraw()
@@ -1832,7 +2317,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             )
             self.assertEqual(
                 [pitch for _, pitch in first_bar],
-                [60, 71, 72, 79, 78, 95],
+                [48, 59, 60, 67, 66, 83],
             )
             second_bar = sorted(
                 note
@@ -1843,7 +2328,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             )
             self.assertEqual(
                 [pitch for _, pitch in second_bar],
-                [60, 71, 72, 79, 78, 95],
+                [48, 59, 60, 67, 66, 83],
             )
 
             app.build_sequencer_midi(
@@ -1864,7 +2349,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             )
             self.assertEqual(
                 [item["note"] for item in first_bar_metadata],
-                [60, 71, 72, 79, 78, 95],
+                [48, 59, 60, 67, 66, 83],
             )
         finally:
             if app is None:
@@ -1877,7 +2362,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         root.withdraw()
         app = None
         note_tokens = ["1", "3", "4#", "5", "6b"] * 6 + ["1", "3"]
-        expected_pitches = [60, 64, 66, 67, 68] * 6 + [60, 64]
+        expected_pitches = [48, 52, 54, 55, 56] * 6 + [48, 52]
         try:
             with patch(
                 "music_harmonizer.pygame.mixer.init",
@@ -1918,7 +2403,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 <= note[0]
                 < app.sequencer_steps_per_bar * 2
             )
-            self.assertEqual([pitch for _, pitch in second_bar], [60, 64, 66, 67, 68])
+            self.assertEqual([pitch for _, pitch in second_bar], [48, 52, 54, 55, 56])
             self.assertTrue(
                 all(
                     abs(app.sequencer_note_lengths[note] - 3.2) < 1e-9
@@ -1964,7 +2449,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             else:
                 app.close()
 
-    def test_sequencer_exposes_sixteen_per_bar_chord_duration_and_pause_controls(self):
+    def test_sequencer_exposes_eight_per_bar_chord_duration_and_pause_controls(self):
         root = tk.Tk()
         root.withdraw()
         app = music_harmonizer.MusicHarmonizerApp(root)
@@ -1985,9 +2470,9 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             self.assertTrue(
                 all(len(combos) == 4 for combos in app.sequencer_chord_slot_combos)
             )
-            ninth_slot_frame = app.sequencer_chord_slot_combos[8][0].master
-            self.assertEqual(int(ninth_slot_frame.grid_info()["row"]), 1)
-            self.assertEqual(int(ninth_slot_frame.grid_info()["column"]), 1)
+            eighth_slot_frame = app.sequencer_chord_slot_combos[7][0].master
+            self.assertEqual(int(eighth_slot_frame.grid_info()["row"]), 1)
+            self.assertEqual(int(eighth_slot_frame.grid_info()["column"]), 4)
             self.assertEqual(app.sequencer_chord_slot_vars[1][0].get(), "—")
             self.assertEqual(len(app.sequencer_chord_duration_combos), 4)
             self.assertEqual(len(app.sequencer_chord_pause_combos), 4)
@@ -2021,7 +2506,9 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             app.sequencer_chord_duration_vars[0].set("1/2")
             app.sequencer_chord_pause_vars[0].set("1/8")
             root.update_idletasks()
-            self.assertTrue(app.sequencer_canvas.find_withtag("chord_block"))
+            self.assertTrue(
+                app.sequencer_chord_timeline_canvas.find_withtag("chord_block")
+            )
 
             left = app.sequencer_chord_timeline_left
             top = app.sequencer_chord_timeline_top
@@ -2180,6 +2667,27 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                     round(metadata["frequency_hz"] * metadata["gate_ms"] / 1000),
                 )
 
+    def test_sequencer_vertical_scroll_keeps_chord_timeline_fixed(self):
+        root = tk.Tk()
+        root.withdraw()
+        app = music_harmonizer.MusicHarmonizerApp(root)
+        try:
+            root.update_idletasks()
+            timeline_view = app.sequencer_chord_timeline_canvas.yview()
+            app.sequencer_canvas.yview_moveto(1)
+            root.update_idletasks()
+
+            self.assertGreater(app.sequencer_canvas.yview()[0], 0)
+            self.assertEqual(
+                app.sequencer_chord_timeline_canvas.yview(),
+                timeline_view,
+            )
+        finally:
+            with patch("music_harmonizer.pygame.mixer.music.stop"), patch(
+                "music_harmonizer.pygame.mixer.music.unload"
+            ), patch("music_harmonizer.pygame.mixer.quit"):
+                app.close()
+
     def test_sequencer_note_entry_uses_selected_duration_and_draws_note_length(self):
         root = tk.Tk()
         root.withdraw()
@@ -2189,9 +2697,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             event = Mock(
                 x=44 + 2 * app.sequencer_cell_width + 3,
                 y=(
-                    26
-                    + app.sequencer_chord_timeline_height
-                    + (app.sequencer_high_note - 60)
+                    (app.sequencer_high_note - 60)
                     * app.sequencer_cell_height
                     + 3
                 ),

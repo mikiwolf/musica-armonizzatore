@@ -7,6 +7,7 @@
 
 ## File chiave
 - `musica-armonizzatore/music_harmonizer_repo/music_harmonizer.py` — GUI, armonizzazione e analisi, sequencer, riproduzione ed export MIDI.
+- `musica-armonizzatore/music_harmonizer_repo/sequencer_midi.py` — configurazione e risoluzione pura dei canali/programmi MIDI del sequencer.
 - `musica-armonizzatore/music_harmonizer_repo/pitch_timing.py` — calcolo e validazione del timing basato sulle frequenze.
 - `musica-armonizzatore/music_harmonizer_repo/tests/test_music_harmonizer.py` — test unitari di app e calcoli musicali.
 - `musica-armonizzatore/music_harmonizer_repo/requirements.txt` — dipendenze runtime (`pygame`, `mido`).

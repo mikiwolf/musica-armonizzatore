@@ -13,6 +13,18 @@ import math
 from fractions import Fraction
 from mido import Message, MidiFile, MidiTrack, MetaMessage, bpm2tempo
 from pitch_timing import calculate_pitch_timing, compute_progressive_durations_ms
+from sequencer_midi import (
+    DEFAULT_MIDI_OUTPUTS,
+    GENERAL_MIDI_PROGRAM_CHOICES,
+    MIDI_OUTPUT_CHANNELS,
+    MIDI_OUTPUT_ROLES,
+    MELODY_OUTPUT_ROLES,
+    MidiOutputConfig,
+    format_general_midi_program,
+    get_general_midi_program,
+    resolve_midi_output,
+    validate_midi_output_config,
+)
 
 
 SEQUENCER_RUBATO_TARGETS = ("1/2", "1/4", "1/8", "1/16")
@@ -57,7 +69,7 @@ SEQUENCER_CHORD_PAUSES = {
     "1/2": 2.0,
 }
 SEQUENCER_MAX_BARS = 32
-SEQUENCER_MAX_CHORDS_PER_BAR = 16
+SEQUENCER_MAX_CHORDS_PER_BAR = 8
 SEQUENCER_MAX_NOTES_PER_BAR = 32
 SEQUENCER_MAX_MELODY_DEGREE = 24
 SEQUENCER_MAX_LOOP_BARS = 4
@@ -447,7 +459,7 @@ class MusicHarmonizerApp:
         self.sequencer_page = 0
         self.sequencer_octave = 3
         self.sequencer_low_note = (self.sequencer_octave + 1) * 12
-        self.sequencer_high_note = self.sequencer_low_note + 23
+        self.sequencer_high_note = min(127, self.sequencer_low_note + 23)
         self.sequencer_cell_width = 14
         self.sequencer_cell_height = 22
         self.sequencer_chord_vars = []
@@ -457,6 +469,13 @@ class MusicHarmonizerApp:
         self.sequencer_chord_duration_combos = []
         self.sequencer_chord_pause_combos = []
         self.sequencer_custom_scale_intervals = [0, 2, 4, 5, 7, 9, 11, 12]
+        self.sequencer_scale_var = tk.StringVar(value="maggiore")
+        self.sequencer_extra_scale_vars = []
+        self.sequencer_scale_vars = [self.sequencer_scale_var]
+        self.sequencer_scale_combos = []
+        self.sequencer_scale_structure_vars = []
+        self.sequencer_bar_scales = {}
+        self.sequencer_bar_scale_labels = {}
         self.sequencer_selected_notes = set()
         self.sequencer_selection_box = None
         self.sequencer_selection_start = None
@@ -470,8 +489,10 @@ class MusicHarmonizerApp:
             self.frame_sequencer, orient=tk.VERTICAL
         )
         self.sequencer_sections.pack(fill=tk.BOTH, expand=True)
-        controls = ttk.LabelFrame(self.sequencer_sections, text="Impostazioni", padding=5)
-        self.sequencer_sections.add(controls, weight=1)
+        self.sequencer_control_tabs = ttk.Notebook(self.sequencer_sections)
+        self.sequencer_sections.add(self.sequencer_control_tabs, weight=1)
+        controls = ttk.Frame(self.sequencer_control_tabs, padding=5)
+        self.sequencer_control_tabs.add(controls, text="Impostazioni")
 
         ttk.Label(controls, text="Tonalità:").pack(side=tk.LEFT, padx=(0, 3))
         self.sequencer_key_var = tk.StringVar(value="C")
@@ -483,16 +504,7 @@ class MusicHarmonizerApp:
             width=5,
         ).pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Label(controls, text="Scala:").pack(side=tk.LEFT, padx=(0, 3))
-        self.sequencer_scale_var = tk.StringVar(value="maggiore")
         self.sequencer_open_voicing_var = tk.BooleanVar(value=False)
-        ttk.Combobox(
-            controls,
-            textvariable=self.sequencer_scale_var,
-            values=[*self.scale_map, "personale"],
-            state="readonly",
-            width=20,
-        ).pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Label(controls, text="BPM:").pack(side=tk.LEFT, padx=(0, 3))
         self.sequencer_bpm_var = tk.StringVar(value="100.3")
@@ -554,7 +566,7 @@ class MusicHarmonizerApp:
         octave_combo = ttk.Combobox(
             controls,
             textvariable=self.sequencer_octave_var,
-            values=tuple(str(octave) for octave in range(2, 8)),
+            values=tuple(str(octave) for octave in range(-1, 9)),
             state="readonly",
             width=3,
         )
@@ -565,10 +577,10 @@ class MusicHarmonizerApp:
             side=tk.LEFT, padx=5
         )
 
-        rubato_controls = ttk.LabelFrame(
-            self.sequencer_sections, text="Timing rubato", padding=5
+        rubato_controls = ttk.Frame(self.sequencer_control_tabs, padding=5)
+        self.sequencer_control_tabs.add(
+            rubato_controls, text="Timing rubato"
         )
-        self.sequencer_sections.add(rubato_controls, weight=1)
         ttk.Label(rubato_controls, text="Durata target:").pack(
             side=tk.LEFT, padx=(0, 3)
         )
@@ -595,14 +607,108 @@ class MusicHarmonizerApp:
             command=self.apply_sequencer_rubato,
         ).pack(side=tk.LEFT)
 
-        custom_scale = ttk.LabelFrame(
-            self.sequencer_sections,
-            text="Scala attiva in gradi (modificabile)",
-            padding=5,
+        custom_scale = ttk.Frame(self.sequencer_control_tabs, padding=5)
+        self.sequencer_control_tabs.add(custom_scale, text="Scale in uso")
+        scale_selectors = ttk.Frame(custom_scale)
+        scale_selectors.pack(fill=tk.X)
+        self.sequencer_extra_scale_vars = [
+            tk.StringVar(value=scale_name)
+            for scale_name in ("minore_naturale", "dorica", "misolidia")
+        ]
+        self.sequencer_scale_vars.extend(self.sequencer_extra_scale_vars)
+        for scale_id, scale_var in enumerate(self.sequencer_scale_vars):
+            title = "sc0 · Scala in uso" if scale_id == 0 else f"sc{scale_id}"
+            scale_panel = ttk.LabelFrame(
+                scale_selectors, text=title, padding=(4, 2)
+            )
+            scale_panel.pack(
+                side=tk.LEFT, fill=tk.BOTH, expand=True, padx=3
+            )
+            scale_combo = ttk.Combobox(
+                scale_panel,
+                textvariable=scale_var,
+                values=tuple(self.scale_map),
+                state="readonly",
+                width=18,
+            )
+            scale_combo.pack(fill=tk.X)
+            self.sequencer_scale_combos.append(scale_combo)
+            structure_var = tk.StringVar()
+            self.sequencer_scale_structure_vars.append(structure_var)
+            ttk.Label(
+                scale_panel,
+                textvariable=structure_var,
+                wraplength=210,
+                justify=tk.LEFT,
+            ).pack(fill=tk.X, pady=(2, 0))
+            scale_var.trace_add("write", self.update_sequencer_scale_displays)
+
+        assignment_controls = ttk.Frame(custom_scale)
+        assignment_controls.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(assignment_controls, text="Scala:").pack(
+            side=tk.LEFT, padx=(2, 4)
         )
-        self.sequencer_sections.add(custom_scale, weight=1)
+        self.sequencer_scale_assignment_id_var = tk.StringVar(value="sc1")
+        ttk.Combobox(
+            assignment_controls,
+            textvariable=self.sequencer_scale_assignment_id_var,
+            values=("sc0", "sc1", "sc2", "sc3"),
+            state="readonly",
+            width=5,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(
+            assignment_controls,
+            text="Battute (es. 1 2 3 o 4t8):",
+        ).pack(side=tk.LEFT, padx=(2, 4))
+        self.sequencer_scale_assignment_bars_var = tk.StringVar()
+        ttk.Entry(
+            assignment_controls,
+            textvariable=self.sequencer_scale_assignment_bars_var,
+            width=20,
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            assignment_controls,
+            text="Aggiungi regola",
+            command=self.add_sequencer_scale_assignment_rule,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        rules_controls = ttk.Frame(custom_scale)
+        rules_controls.pack(fill=tk.X)
+        ttk.Label(rules_controls, text="Regole in ordine:").pack(
+            side=tk.LEFT, padx=(2, 4)
+        )
+        self.sequencer_scale_assignment_var = tk.StringVar()
+        ttk.Entry(
+            rules_controls,
+            textvariable=self.sequencer_scale_assignment_var,
+            width=48,
+        ).pack(side=tk.LEFT, padx=(0, 4), fill=tk.X, expand=True)
+        ttk.Button(
+            rules_controls,
+            text="Applica",
+            command=self.apply_sequencer_scale_assignments,
+        ).pack(side=tk.LEFT)
+        self.sequencer_scale_assignment_preview_var = tk.StringVar(
+            value="Nessuna regola: tutte le battute usano sc0"
+        )
+        self.sequencer_scale_assignment_preview_label = ttk.Label(
+            custom_scale,
+            textvariable=self.sequencer_scale_assignment_preview_var,
+            wraplength=900,
+            anchor=tk.W,
+        )
+        self.sequencer_scale_assignment_preview_label.pack(
+            fill=tk.X, padx=2, pady=(3, 0)
+        )
+        self.sequencer_scale_assignment_var.trace_add(
+            "write", self.update_sequencer_scale_assignment_preview
+        )
+
+        ttk.Label(custom_scale, text="Formula manuale sc0:").pack(
+            side=tk.LEFT, padx=(2, 4), pady=(2, 0)
+        )
         self.sequencer_custom_scale_var = tk.StringVar(
-            value=self.format_sequencer_scale_degrees(
+            value=self.format_sequencer_scale_formula(
                 self.get_sequencer_scale_intervals(
                     self.sequencer_scale_var.get()
                 )
@@ -615,9 +721,66 @@ class MusicHarmonizerApp:
         ).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(
             custom_scale,
-            text="Applica scala personale",
+            text="Applica formula",
             command=self.apply_sequencer_custom_scale,
         ).pack(side=tk.LEFT)
+
+        midi_output = ttk.Frame(self.sequencer_control_tabs, padding=5)
+        self.sequencer_control_tabs.add(midi_output, text="Output MIDI")
+        ttk.Label(
+            midi_output,
+            text=(
+                "La fascia Accordi è descrittiva: tutti gli accordi restano "
+                "sul suo canale. Le note melodiche seguono "
+                "Basso → Chitarra → Fiati → Archi; se nessuna fascia corrisponde, "
+                "usano Chitarra. Ottave MIDI: C4=60, A0=21."
+            ),
+            wraplength=900,
+            justify=tk.LEFT,
+        ).grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 6))
+        for column, heading in enumerate(
+            ("Ruolo", "Canale MIDI", "Strumento General MIDI", "Ottava da", "a")
+        ):
+            ttk.Label(midi_output, text=heading).grid(
+                row=1, column=column, padx=4, sticky="w"
+            )
+        self.sequencer_midi_output_vars = {}
+        for row, role in enumerate(MIDI_OUTPUT_ROLES, start=2):
+            default_output = DEFAULT_MIDI_OUTPUTS[role]
+            role_vars = {
+                "channel": tk.StringVar(value=str(default_output.channel + 1)),
+                "program": tk.StringVar(
+                    value=format_general_midi_program(default_output.program)
+                ),
+                "octave_min": tk.StringVar(value=str(default_output.octave_min)),
+                "octave_max": tk.StringVar(value=str(default_output.octave_max)),
+            }
+            self.sequencer_midi_output_vars[role] = role_vars
+            ttk.Label(midi_output, text=role).grid(
+                row=row, column=0, padx=4, sticky="w"
+            )
+            ttk.Combobox(
+                midi_output,
+                textvariable=role_vars["channel"],
+                values=tuple(str(channel + 1) for channel in MIDI_OUTPUT_CHANNELS),
+                state="readonly",
+                width=5,
+            ).grid(row=row, column=1, padx=4, sticky="w")
+            ttk.Combobox(
+                midi_output,
+                textvariable=role_vars["program"],
+                values=GENERAL_MIDI_PROGRAM_CHOICES,
+                state="readonly",
+                width=30,
+            ).grid(row=row, column=2, padx=4, sticky="w")
+            for column, key in ((3, "octave_min"), (4, "octave_max")):
+                ttk.Spinbox(
+                    midi_output,
+                    from_=-1,
+                    to=8,
+                    textvariable=role_vars[key],
+                    width=4,
+                ).grid(row=row, column=column, padx=4, sticky="w")
 
         progression = ttk.LabelFrame(
             self.sequencer_sections,
@@ -756,7 +919,11 @@ class MusicHarmonizerApp:
         ):
             timing_var.trace_add("write", self.redraw_sequencer_chord_timeline)
 
-        self.sequencer_scale_var.trace_add("write", self.refresh_sequencer_chords)
+        for scale_var in self.sequencer_scale_vars:
+            scale_var.trace_add("write", self.refresh_sequencer_chords)
+            scale_var.trace_add(
+                "write", self.update_sequencer_bar_scale_labels
+            )
         self.sequencer_scale_var.trace_add(
             "write", self.update_sequencer_custom_scale_display
         )
@@ -765,6 +932,7 @@ class MusicHarmonizerApp:
             "write", self.refresh_sequencer_chords
         )
         self.render_sequencer_progression_page()
+        self.update_sequencer_scale_displays()
         self.refresh_sequencer_chords()
 
         sequencer_work_area = ttk.Frame(self.sequencer_sections)
@@ -772,24 +940,37 @@ class MusicHarmonizerApp:
         grid_frame = ttk.Frame(sequencer_work_area)
         self.sequencer_grid_frame = grid_frame
         grid_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+        self.sequencer_chord_timeline_canvas = tk.Canvas(
+            grid_frame,
+            background="white",
+            height=(
+                self.sequencer_chord_timeline_top
+                + self.sequencer_chord_timeline_height
+            ),
+            highlightthickness=0,
+        )
+        self.sequencer_chord_timeline_canvas.grid(
+            row=0, column=0, sticky="ew"
+        )
         self.sequencer_canvas = tk.Canvas(grid_frame, background="white", highlightthickness=1)
-        horizontal = ttk.Scrollbar(grid_frame, orient=tk.HORIZONTAL, command=self.sequencer_canvas.xview)
+        horizontal = ttk.Scrollbar(
+            grid_frame,
+            orient=tk.HORIZONTAL,
+            command=self.scroll_sequencer_horizontally,
+        )
         vertical = ttk.Scrollbar(grid_frame, orient=tk.VERTICAL, command=self.sequencer_canvas.yview)
         self.sequencer_canvas.configure(
             xscrollcommand=horizontal.set,
             yscrollcommand=vertical.set,
         )
-        self.sequencer_canvas.grid(row=0, column=0, sticky="nsew")
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal.grid(row=1, column=0, sticky="ew")
-        grid_frame.rowconfigure(0, weight=1)
+        self.sequencer_canvas.grid(row=1, column=0, sticky="nsew")
+        vertical.grid(row=1, column=1, sticky="ns")
+        horizontal.grid(row=2, column=0, sticky="ew")
+        grid_frame.rowconfigure(1, weight=1)
         grid_frame.columnconfigure(0, weight=1)
         self.sequencer_canvas.bind("<Button-1>", self.begin_sequencer_mouse_action)
         self.sequencer_canvas.bind("<B1-Motion>", self.drag_sequencer_selection)
         self.sequencer_canvas.bind("<ButtonRelease-1>", self.finish_sequencer_mouse_action)
-        self.sequencer_canvas.bind(
-            "<Motion>", self.update_sequencer_chord_timeline_hover
-        )
         self.sequencer_canvas.bind(
             "<Leave>", lambda *_: self.sequencer_canvas.configure(cursor="")
         )
@@ -797,6 +978,22 @@ class MusicHarmonizerApp:
         self.sequencer_canvas.bind("<Control-C>", self.copy_sequencer_notes)
         self.sequencer_canvas.bind("<Control-v>", self.arm_sequencer_paste)
         self.sequencer_canvas.bind("<Control-V>", self.arm_sequencer_paste)
+        self.sequencer_chord_timeline_canvas.bind(
+            "<Button-1>", self.begin_sequencer_mouse_action
+        )
+        self.sequencer_chord_timeline_canvas.bind(
+            "<B1-Motion>", self.drag_sequencer_selection
+        )
+        self.sequencer_chord_timeline_canvas.bind(
+            "<ButtonRelease-1>", self.finish_sequencer_mouse_action
+        )
+        self.sequencer_chord_timeline_canvas.bind(
+            "<Motion>", self.update_sequencer_chord_timeline_hover
+        )
+        self.sequencer_chord_timeline_canvas.bind(
+            "<Leave>",
+            lambda *_: self.sequencer_chord_timeline_canvas.configure(cursor=""),
+        )
 
         actions = ttk.Frame(sequencer_work_area)
         self.sequencer_actions_frame = actions
@@ -846,16 +1043,36 @@ class MusicHarmonizerApp:
         self.sequencer_status.pack(side=tk.LEFT, padx=8)
         self.redraw_sequencer_grid()
 
+    def get_sequencer_midi_output_config(self):
+        outputs = {}
+        try:
+            for role, variables in self.sequencer_midi_output_vars.items():
+                outputs[role] = MidiOutputConfig(
+                    channel=int(variables["channel"].get()) - 1,
+                    program=get_general_midi_program(
+                        variables["program"].get()
+                    ),
+                    octave_min=int(variables["octave_min"].get()),
+                    octave_max=int(variables["octave_max"].get()),
+                )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Configurazione Output MIDI non valida: {exc}") from exc
+        return validate_midi_output_config(outputs)
+
+    def scroll_sequencer_horizontally(self, *args):
+        self.sequencer_canvas.xview(*args)
+        self.sequencer_chord_timeline_canvas.xview(*args)
+
     def change_sequencer_octave(self, *_):
         try:
             octave = int(self.sequencer_octave_var.get())
         except ValueError:
             return
-        if not 2 <= octave <= 7:
+        if not -1 <= octave <= 8:
             return
         self.sequencer_octave = octave
         self.sequencer_low_note = (octave + 1) * 12
-        self.sequencer_high_note = self.sequencer_low_note + 23
+        self.sequencer_high_note = min(127, self.sequencer_low_note + 23)
         self.sequencer_selected_notes.clear()
         self.sequencer_selection_box = None
         self.redraw_sequencer_grid()
@@ -918,9 +1135,9 @@ class MusicHarmonizerApp:
         numerator, denominator, _ = self.parse_sequencer_time_signature(value.get())
         return numerator, denominator
 
-    def get_sequencer_scale(self):
+    def get_sequencer_scale(self, bar=None):
         key = self.sequencer_key_var.get()
-        scale_name = self.sequencer_scale_var.get()
+        scale_name = self.get_sequencer_scale_name(bar)
         if key not in self.note_names:
             raise ValueError("Seleziona una tonalità e una scala valide")
         if scale_name == "personale":
@@ -931,6 +1148,196 @@ class MusicHarmonizerApp:
             raise ValueError("Seleziona una tonalità e una scala valide")
         base = self.C + self.note_names.index(key)
         return [base + interval for interval in intervals]
+
+    def get_sequencer_scale_name(self, bar=None):
+        scale_id = self.get_sequencer_scale_id(bar) if bar is not None else 0
+        return self.get_sequencer_scale_name_by_id(scale_id)
+
+    def get_sequencer_scale_id(self, bar):
+        return getattr(self, "sequencer_bar_scales", {}).get(bar + 1, 0)
+
+    def get_sequencer_scale_name_by_id(self, scale_id):
+        if scale_id == 0:
+            return self.sequencer_scale_var.get()
+        return self.sequencer_extra_scale_vars[scale_id - 1].get()
+
+    def get_sequencer_scale_label(self, scale_id):
+        scale_name = self.get_sequencer_scale_name_by_id(scale_id)
+        display_name = (
+            "Personale"
+            if scale_name == "personale"
+            else scale_name.replace("_", " ").title()
+        )
+        structure = self.format_sequencer_scale_degrees(
+            self.get_sequencer_scale_intervals(scale_name)
+        )
+        return f"sc{scale_id} · {display_name} · {structure}"
+
+    def update_sequencer_scale_displays(self, *_):
+        for scale_var, structure_var in zip(
+            self.sequencer_scale_vars,
+            self.sequencer_scale_structure_vars,
+        ):
+            structure_var.set(
+                self.format_sequencer_scale_degrees(
+                    self.get_sequencer_scale_intervals(scale_var.get())
+                )
+            )
+        self.update_sequencer_bar_scale_labels()
+        if hasattr(self, "sequencer_scale_assignment_preview_var"):
+            self.update_sequencer_scale_assignment_preview()
+
+    def update_sequencer_bar_scale_labels(self, *_):
+        for bar, label in getattr(self, "sequencer_bar_scale_labels", {}).items():
+            label.configure(
+                text=f"Battuta {bar + 1}\n"
+                f"{self.get_sequencer_scale_label(self.get_sequencer_scale_id(bar))}"
+            )
+
+    @staticmethod
+    def parse_sequencer_scale_assignments(value, total_bars):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Inserisci almeno una regola di assegnazione")
+        tokens = list(re.finditer(r"sc[0-3]|[0-9]+t[0-9]+|[0-9]+", value))
+        if not tokens:
+            raise ValueError("Usa sc0–sc3 seguito da battute o intervalli")
+        if re.fullmatch(r"[ \t\r\n,;]*", value[:tokens[0].start()]) is None:
+            raise ValueError("Separatore non valido")
+
+        assignments = {}
+        selected_scale = None
+        scale_has_bars = False
+        previous_end = tokens[0].start()
+        for token in tokens:
+            if re.fullmatch(r"[ \t\r\n,;]*", value[previous_end:token.start()]) is None:
+                raise ValueError("Separa gli identificativi e le battute con spazi o virgole")
+            text = token.group()
+            if text.startswith("sc"):
+                if selected_scale is not None and not scale_has_bars:
+                    raise ValueError(f"{selected_scale} non ha battute assegnate")
+                selected_scale = int(text[2:])
+                scale_has_bars = False
+            else:
+                if selected_scale is None:
+                    raise ValueError("Ogni regola deve iniziare con sc0, sc1, sc2 o sc3")
+                parts = re.fullmatch(r"([0-9]+)(?:t([0-9]+))?", text)
+                bars = MusicHarmonizerApp.expand_sequencer_bar_range(
+                    int(parts.group(1)),
+                    int(parts.group(2) or parts.group(1)),
+                )
+                if bars.stop - 1 > total_bars:
+                    raise ValueError(
+                        f"La battuta deve essere compresa tra 1 e {total_bars}"
+                    )
+                for bar in bars:
+                    assignments[bar] = selected_scale
+                scale_has_bars = True
+            previous_end = token.end()
+        if re.fullmatch(r"[ \t\r\n,;]*", value[previous_end:]) is None:
+            raise ValueError("Separatore non valido")
+        if selected_scale is not None and not scale_has_bars:
+            raise ValueError(f"sc{selected_scale} non ha battute assegnate")
+        return assignments
+
+    def apply_sequencer_scale_assignments(self):
+        try:
+            self.sequencer_bar_scales = self.parse_sequencer_scale_assignments(
+                self.sequencer_scale_assignment_var.get(),
+                self.sequencer_bars,
+            )
+            self.render_sequencer_progression_page()
+            self.refresh_sequencer_chords()
+            self.sequencer_status.config(
+                text=f"Scale assegnate a {len(self.sequencer_bar_scales)} battute",
+                foreground="green",
+            )
+        except (ValueError, tk.TclError) as exc:
+            self.sequencer_status.config(
+                text=f"Assegnazione scale non valida: {exc}",
+                foreground="red",
+            )
+
+    def add_sequencer_scale_assignment_rule(self):
+        scale_id = self.sequencer_scale_assignment_id_var.get()
+        bars = self.sequencer_scale_assignment_bars_var.get().strip()
+        if scale_id not in ("sc0", "sc1", "sc2", "sc3") or not bars:
+            self.sequencer_status.config(
+                text="Seleziona una scala e inserisci battute o un intervallo",
+                foreground="red",
+            )
+            return
+
+        existing_rules = self.sequencer_scale_assignment_var.get().strip()
+        new_rules = f"{existing_rules}; {scale_id} {bars}" if existing_rules else f"{scale_id} {bars}"
+        try:
+            self.parse_sequencer_scale_assignments(
+                new_rules,
+                self.sequencer_bars,
+            )
+        except ValueError as exc:
+            self.sequencer_status.config(
+                text=f"Regola non valida: {exc}",
+                foreground="red",
+            )
+            return
+
+        self.sequencer_scale_assignment_var.set(new_rules)
+        self.sequencer_scale_assignment_bars_var.set("")
+        self.sequencer_status.config(
+            text=f"Regola {scale_id} {bars} aggiunta all'anteprima",
+            foreground="blue",
+        )
+
+    def update_sequencer_scale_assignment_preview(self, *_):
+        rules = self.sequencer_scale_assignment_var.get().strip()
+        if not rules:
+            self.sequencer_scale_assignment_preview_var.set(
+                "Nessuna regola: tutte le battute usano sc0"
+            )
+            self.sequencer_scale_assignment_preview_label.configure(
+                foreground="gray"
+            )
+            return
+        try:
+            assignments = self.parse_sequencer_scale_assignments(
+                rules,
+                self.sequencer_bars,
+            )
+        except ValueError as exc:
+            self.sequencer_scale_assignment_preview_var.set(
+                f"Regole non valide: {exc}"
+            )
+            self.sequencer_scale_assignment_preview_label.configure(
+                foreground="red"
+            )
+            return
+
+        scale_ids = [
+            assignments.get(bar, 0)
+            for bar in range(1, self.sequencer_bars + 1)
+        ]
+        ranges = []
+        first_bar = 1
+        for index in range(1, len(scale_ids) + 1):
+            if index < len(scale_ids) and scale_ids[index] == scale_ids[index - 1]:
+                continue
+            last_bar = index
+            bar_range = (
+                str(first_bar)
+                if first_bar == last_bar
+                else f"{first_bar}–{last_bar}"
+            )
+            ranges.append(
+                f"{bar_range}: "
+                f"{self.get_sequencer_scale_label(scale_ids[index - 1])}"
+            )
+            first_bar = index + 1
+        self.sequencer_scale_assignment_preview_var.set(
+            "Anteprima: " + " · ".join(ranges)
+        )
+        self.sequencer_scale_assignment_preview_label.configure(
+            foreground="darkgreen"
+        )
 
     def get_sequencer_scale_intervals(self, scale_name):
         if scale_name == "personale":
@@ -944,25 +1351,70 @@ class MusicHarmonizerApp:
         return intervals
 
     @staticmethod
-    def format_sequencer_scale_degrees(intervals):
+    def get_sequencer_scale_degree_names(intervals):
         degree_names = {
             0: "1", 1: "2b", 2: "2", 3: "3b", 4: "3", 5: "4",
             6: "4#", 7: "5", 8: "6b", 9: "6", 10: "7b", 11: "7",
-            12: "8",
         }
-        scale_intervals = set(intervals)
+        scale_intervals = {interval for interval in intervals if interval < 12}
         if 6 in scale_intervals and 7 not in scale_intervals:
             degree_names[6] = "5b"
         if 8 in scale_intervals and 7 not in scale_intervals and 9 in scale_intervals:
             degree_names[8] = "5#"
-        return " ".join(degree_names[interval] for interval in intervals)
+        return [
+            (interval, degree_names[interval])
+            for interval in sorted(scale_intervals)
+        ]
+
+    @staticmethod
+    def format_sequencer_scale_formula(intervals):
+        return " ".join(
+            degree_name
+            for _, degree_name
+            in MusicHarmonizerApp.get_sequencer_scale_degree_names(intervals)
+        )
+
+    @staticmethod
+    def format_sequencer_scale_degrees(intervals):
+        scale_intervals = {interval for interval in intervals if interval < 12}
+        degree_slots = [[] for _ in range(7)]
+        for interval, degree_name in MusicHarmonizerApp.get_sequencer_scale_degree_names(
+            scale_intervals
+        ):
+            if interval == 0:
+                degree_index = 0
+            elif interval in (1, 2):
+                degree_index = 1
+            elif interval in (3, 4):
+                degree_index = 2
+            elif interval == 5:
+                degree_index = 3
+            elif interval == 6:
+                degree_index = 4 if 7 not in scale_intervals else 3
+            elif interval == 7:
+                degree_index = 4
+            elif interval == 8:
+                degree_index = (
+                    4
+                    if 7 not in scale_intervals and 9 in scale_intervals
+                    else 5
+                )
+            elif interval == 9:
+                degree_index = 5
+            else:
+                degree_index = 6
+            degree_slots[degree_index].append(degree_name)
+        return " ".join(
+            "/".join(degree_names) if degree_names else "—"
+            for degree_names in degree_slots
+        )
 
     def update_sequencer_custom_scale_display(self, *_):
         intervals = self.get_sequencer_scale_intervals(
             self.sequencer_scale_var.get()
         )
         self.sequencer_custom_scale_var.set(
-            self.format_sequencer_scale_degrees(intervals)
+            self.format_sequencer_scale_formula(intervals)
         )
 
     def apply_sequencer_custom_scale(self):
@@ -970,8 +1422,23 @@ class MusicHarmonizerApp:
         if intervals is None:
             self.sequencer_status.config(text="Scala personale non valida", foreground="red")
             return
+        candidate_intervals = list(intervals)
+        if candidate_intervals[-1] != 12:
+            candidate_intervals.append(12)
+        if candidate_intervals == self.get_sequencer_scale_intervals(
+            self.sequencer_scale_var.get()
+        ):
+            self.sequencer_status.config(
+                text="Formula invariata: nessuna scala personale creata",
+                foreground="blue",
+            )
+            return
         self.sequencer_custom_scale_intervals = intervals
+        scale_choices = (*self.scale_map, "personale")
+        for combo in self.sequencer_scale_combos:
+            combo.configure(values=scale_choices)
         self.sequencer_scale_var.set("personale")
+        self.update_sequencer_scale_displays()
         self.refresh_sequencer_chords()
         self.sequencer_status.config(text="Scala personale applicata", foreground="green")
 
@@ -996,6 +1463,7 @@ class MusicHarmonizerApp:
         self.sequencer_chord_pause_slot_combos = [
             [] for _ in range(SEQUENCER_MAX_CHORDS_PER_BAR)
         ]
+        self.sequencer_bar_scale_labels = {}
         headings = ttk.Frame(self.sequencer_progression_page)
         headings.pack(fill=tk.X, pady=(0, 1))
         slots_per_row = (SEQUENCER_MAX_CHORDS_PER_BAR + 1) // 2
@@ -1016,9 +1484,21 @@ class MusicHarmonizerApp:
         for bar in range(first_bar, last_bar):
             row = ttk.Frame(self.sequencer_progression_page)
             row.pack(fill=tk.X, pady=1)
-            ttk.Label(row, text=f"Battuta {bar + 1}:", width=10).grid(
+            scale_label = ttk.Label(
+                row,
+                text=(
+                    f"Battuta {bar + 1}\n"
+                    f"{self.get_sequencer_scale_label(self.get_sequencer_scale_id(bar))}"
+                ),
+                width=34,
+                wraplength=250,
+                justify=tk.LEFT,
+                anchor=tk.NW,
+            )
+            scale_label.grid(
                 row=0, column=0, sticky="nw", padx=(2, 4), rowspan=slot_rows
             )
+            self.sequencer_bar_scale_labels[bar] = scale_label
             for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
                 slot_frame = ttk.Frame(row)
                 slot_frame.grid(
@@ -1180,8 +1660,8 @@ class MusicHarmonizerApp:
                     options.append(value)
         return tuple(options)
 
-    def get_sequencer_chord_options(self):
-        scale = self.get_sequencer_scale()
+    def get_sequencer_chord_options(self, scale=None):
+        scale = scale or self.get_sequencer_scale()
         open_voicing = self.get_sequencer_open_voicing()
         return tuple(
             f"{degree + 1} - {self.get_chord_label(self.build_chord_notes(root, 'terze', 3, scale, open_voicing=open_voicing), root=root, open_voicing=open_voicing)}"
@@ -1279,12 +1759,12 @@ class MusicHarmonizerApp:
 
         try:
             progression = self.parse_sequencer_text_progression(value)
-            scale_size = len(self.get_sequencer_scale()) - 1
             for bar, degrees in progression:
                 if not 1 <= bar <= self.sequencer_bars:
                     raise ValueError(
                         f"La battuta deve essere compresa tra 1 e {self.sequencer_bars}"
                     )
+                scale_size = len(self.get_sequencer_scale(bar - 1)) - 1
                 if len(degrees) > min(
                     SEQUENCER_MAX_CHORDS_PER_BAR,
                     self.sequencer_steps_per_bar,
@@ -1295,7 +1775,7 @@ class MusicHarmonizerApp:
                     )
                 if any(degree >= scale_size for degree, _ in degrees):
                     raise ValueError(
-                        f"Grado non disponibile nella scala selezionata "
+                        f"Grado non disponibile nella scala attiva "
                         f"(battuta {bar})"
                     )
 
@@ -1418,6 +1898,7 @@ class MusicHarmonizerApp:
             "Inserisci fino a 32 battute, per esempio "
             "1t6(6 14 18 22) 7t10(1 3 5 7). "
             "Il range t include entrambe le battute. "
+            "I gradi partono dall'ottava selezionata in Impostazioni. "
             "Gradi da 1 a 24; massimo 32 note per battuta; () svuota la battuta.",
             parent=self.root,
         )
@@ -1427,6 +1908,7 @@ class MusicHarmonizerApp:
         try:
             melody = self.parse_sequencer_text_melody(value)
             scale = self.get_sequencer_scale()
+            selected_octave_offset = 12 * (self.sequencer_octave - 4)
             resolved_melody = []
             for bar, notes in melody:
                 if not 1 <= bar <= self.sequencer_bars:
@@ -1437,7 +1919,12 @@ class MusicHarmonizerApp:
                 for degree, alteration in notes:
                     degrees_per_octave = len(scale) - 1
                     octave, scale_index = divmod(degree - 1, degrees_per_octave)
-                    pitch = scale[scale_index] + 12 * octave + alteration
+                    pitch = (
+                        scale[scale_index]
+                        + 12 * octave
+                        + selected_octave_offset
+                        + alteration
+                    )
                     if not 0 <= pitch <= 127:
                         raise ValueError(
                             f"Nota fuori dall'intervallo MIDI nella battuta {bar}"
@@ -1485,9 +1972,9 @@ class MusicHarmonizerApp:
         return bool(variable.get()) if variable is not None else False
 
     def get_sequencer_chord_slots(self):
-        scale_size = len(self.get_sequencer_scale()) - 1
         progression = []
         for bar in range(self.sequencer_bars):
+            scale_size = len(self.get_sequencer_scale(bar)) - 1
             bar_slots = []
             for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR):
                 chord_var = self.sequencer_chord_slot_vars[slot][bar]
@@ -1525,7 +2012,7 @@ class MusicHarmonizerApp:
         return pause, duration
 
     def redraw_sequencer_chord_timeline(self, *_):
-        canvas = getattr(self, "sequencer_canvas", None)
+        canvas = getattr(self, "sequencer_chord_timeline_canvas", None)
         if canvas is None or not canvas.winfo_exists():
             return
         canvas.delete("chord_timeline")
@@ -1550,6 +2037,17 @@ class MusicHarmonizerApp:
         except ValueError:
             main_beat_steps = 4
 
+        canvas_width = (
+            left + visible_bars * steps_per_bar * step_width + 2
+        )
+        canvas.configure(
+            scrollregion=(
+                0,
+                0,
+                canvas_width,
+                lane_bottom,
+            )
+        )
         canvas.create_text(
             left - 6,
             (top + lane_bottom) / 2,
@@ -1563,6 +2061,13 @@ class MusicHarmonizerApp:
             bar = first_bar + visible_bar
             bar_x = left + visible_bar * steps_per_bar * step_width
             bar_end = bar_x + steps_per_bar * step_width
+            canvas.create_text(
+                (bar_x + bar_end) / 2,
+                12,
+                text=f"Battuta {bar + 1}",
+                fill="#333333",
+                tags=("chord_timeline",),
+            )
             canvas.create_rectangle(
                 bar_x,
                 top + 3,
@@ -1701,16 +2206,18 @@ class MusicHarmonizerApp:
         canvas.tag_raise("chord_timeline")
 
     def is_sequencer_chord_timeline_event(self, event):
-        canvas = getattr(self, "sequencer_canvas", None)
+        canvas = getattr(self, "sequencer_chord_timeline_canvas", None)
         top = getattr(self, "sequencer_chord_timeline_top", None)
         height = getattr(self, "sequencer_chord_timeline_height", 0)
         if canvas is None or top is None or not height:
             return False
-        y = canvas.canvasy(event.y)
-        return top <= y < top + height
+        event_canvas = getattr(event, "widget", None)
+        if event_canvas is not None:
+            return event_canvas is canvas
+        return top <= event.y < top + height
 
     def get_sequencer_chord_timeline_hit(self, event):
-        canvas = self.sequencer_canvas
+        canvas = self.sequencer_chord_timeline_canvas
         x = canvas.canvasx(event.x)
         if not self.is_sequencer_chord_timeline_event(event):
             return None
@@ -1767,7 +2274,7 @@ class MusicHarmonizerApp:
         pause_steps, duration_steps = self.get_sequencer_chord_timing_steps(
             bar, slot
         )
-        canvas = self.sequencer_canvas
+        canvas = self.sequencer_chord_timeline_canvas
         self.sequencer_chord_drag = {
             "bar": bar,
             "slot": slot,
@@ -1783,7 +2290,7 @@ class MusicHarmonizerApp:
         drag = getattr(self, "sequencer_chord_drag", None)
         if drag is None:
             return
-        canvas = self.sequencer_canvas
+        canvas = self.sequencer_chord_timeline_canvas
         delta_steps = round(
             (
                 canvas.canvasx(event.x) - drag["start_x"]
@@ -1839,7 +2346,7 @@ class MusicHarmonizerApp:
         return "break"
 
     def update_sequencer_chord_timeline_hover(self, event):
-        canvas = self.sequencer_canvas
+        canvas = self.sequencer_chord_timeline_canvas
         if not self.is_sequencer_chord_timeline_event(event):
             canvas.configure(cursor="")
             return
@@ -1897,6 +2404,8 @@ class MusicHarmonizerApp:
             return
 
         try:
+            if preset_name.startswith("Rock mixolidio:"):
+                self.sequencer_scale_var.set("misolidia")
             if not isinstance(start_bar, int) or not 1 <= start_bar <= self.sequencer_bars:
                 raise ValueError(
                     f"La battuta iniziale deve essere compresa tra 1 e {self.sequencer_bars}"
@@ -1907,13 +2416,15 @@ class MusicHarmonizerApp:
                     f"Il giro richiede {len(degrees)} battute, ma dalla battuta "
                     f"{start_bar} ne restano {remaining_bars}"
                 )
-            scale_size = len(self.get_sequencer_scale()) - 1
-            if max(degrees) > scale_size:
-                raise ValueError(
-                    f"Il giro richiede almeno {max(degrees)} gradi; "
-                    f"la scala selezionata ne contiene {scale_size}"
-                )
             end_bar = start_bar + len(degrees) - 1
+            for bar, degree in enumerate(degrees, start=start_bar - 1):
+                scale_size = len(self.get_sequencer_scale(bar)) - 1
+                if degree > scale_size:
+                    raise ValueError(
+                        f"Il giro richiede almeno {degree} gradi; "
+                        f"la scala attiva nella battuta {bar + 1} "
+                        f"ne contiene {scale_size}"
+                    )
             for bar, degree in enumerate(degrees, start=start_bar - 1):
                 self.sequencer_chord_vars[bar].set(str(degree))
                 for slot in range(1, SEQUENCER_MAX_CHORDS_PER_BAR):
@@ -1937,9 +2448,9 @@ class MusicHarmonizerApp:
             )
 
     def get_sequencer_chord_degrees(self):
-        scale_size = len(self.get_sequencer_scale()) - 1
         degrees = []
         for index, chord_var in enumerate(self.sequencer_chord_vars):
+            scale_size = len(self.get_sequencer_scale(index)) - 1
             match = re.match(r"\s*(\d+)", chord_var.get())
             degree = (
                 int(match.group(1)) - 1
@@ -1953,10 +2464,14 @@ class MusicHarmonizerApp:
         if not hasattr(self, "sequencer_chord_slot_combos"):
             return
         try:
-            scale = self.get_sequencer_scale()
-            scale_size = len(scale) - 1
+            scales = [
+                self.get_sequencer_scale(bar)
+                for bar in range(self.sequencer_bars)
+            ]
             for chord_vars in self.sequencer_chord_slot_vars:
-                for index, chord_var in enumerate(chord_vars):
+                for bar, chord_var in enumerate(chord_vars):
+                    scale = scales[bar]
+                    scale_size = len(scale) - 1
                     match = re.match(r"\s*(\d+)([#b]?)", chord_var.get())
                     if match is None:
                         continue
@@ -1993,7 +2508,13 @@ class MusicHarmonizerApp:
                     )
                     accidental = "#" if alteration > 0 else "b" if alteration < 0 else ""
                     chord_var.set(f"{degree + 1}{accidental} - {label}")
-            options = list(self.get_sequencer_chord_options())
+            options = []
+            for scale in scales:
+                options.extend(
+                    option
+                    for option in self.get_sequencer_chord_options(scale)
+                    if option not in options
+                )
             for chord_vars in self.sequencer_chord_slot_vars:
                 for chord_var in chord_vars:
                     value = chord_var.get()
@@ -2014,8 +2535,7 @@ class MusicHarmonizerApp:
         canvas = self.sequencer_canvas
         canvas.delete("all")
         left = 44
-        top = 26
-        note_top = top + self.sequencer_chord_timeline_height
+        note_top = 0
         cell_width = self.sequencer_cell_width
         cell_height = self.sequencer_cell_height
         first_bar = self.sequencer_page * self.sequencer_bars_per_page
@@ -2030,38 +2550,46 @@ class MusicHarmonizerApp:
         height = note_top + (self.sequencer_high_note - self.sequencer_low_note + 1) * cell_height
 
         try:
-            scale = self.get_sequencer_scale()
-            scale_pcs = {note % 12 for note in scale}
+            scales = [
+                self.get_sequencer_scale(first_bar + bar)
+                for bar in range(visible_bars)
+            ]
+            scale_pcs = [
+                {note % 12 for note in scale}
+                for scale in scales
+            ]
             chord_pcs_by_bar = []
-            for bar_slots in self.get_sequencer_chord_slots()[
-                first_bar:first_bar + visible_bars
-            ]:
+            altered_chord_pcs_by_bar = []
+            for bar, bar_slots in enumerate(
+                self.get_sequencer_chord_slots()[
+                    first_bar:first_bar + visible_bars
+                ]
+            ):
+                scale = scales[bar]
                 pitch_classes = set()
+                altered_pitch_classes = set()
                 for chord_slot in bar_slots:
                     if chord_slot is None:
                         continue
                     degree = chord_slot[0]
+                    alteration = chord_slot[3]
                     chord = transpose_chord_notes(
                         self.build_chord_notes(
                             scale[degree], "terze", 3, scale
                         ),
-                        chord_slot[3],
+                        alteration,
                     )
-                    pitch_classes.update(note % 12 for note in chord)
+                    chord_pitch_classes = {note % 12 for note in chord}
+                    pitch_classes.update(chord_pitch_classes)
+                    if alteration:
+                        altered_pitch_classes.update(chord_pitch_classes)
                 chord_pcs_by_bar.append(pitch_classes)
+                altered_chord_pcs_by_bar.append(altered_pitch_classes)
         except (ValueError, tk.TclError):
-            scale = []
-            scale_pcs = set()
+            scales = []
+            scale_pcs = [set() for _ in range(visible_bars)]
             chord_pcs_by_bar = [set() for _ in range(visible_bars)]
-
-        for visible_bar in range(visible_bars):
-            bar_x = left + visible_bar * self.sequencer_steps_per_bar * cell_width
-            canvas.create_text(
-                bar_x + self.sequencer_steps_per_bar * cell_width / 2,
-                12,
-                text=f"Battuta {first_bar + visible_bar + 1}",
-                fill="#333333",
-            )
+            altered_chord_pcs_by_bar = [set() for _ in range(visible_bars)]
 
         for pitch in range(self.sequencer_high_note, self.sequencer_low_note - 1, -1):
             row = self.sequencer_high_note - pitch
@@ -2071,11 +2599,12 @@ class MusicHarmonizerApp:
                 bar = visible_step // self.sequencer_steps_per_bar
                 absolute_step = first_bar * self.sequencer_steps_per_bar + visible_step
                 x = left + visible_step * cell_width
-                chord_tone = pitch % 12 in chord_pcs_by_bar[bar]
                 pitch_class = pitch % 12
-                if chord_tone:
+                if pitch_class in altered_chord_pcs_by_bar[bar]:
+                    fill = "#8acb88"
+                elif pitch_class in chord_pcs_by_bar[bar]:
                     fill = "#c8e6c9"
-                elif pitch_class in scale_pcs:
+                elif pitch_class in scale_pcs[bar]:
                     fill = "#244f78"
                 else:
                     fill = "#f0f0f0" if pitch_class in (1, 3, 6, 8, 10) else "#ffffff"
@@ -2104,10 +2633,16 @@ class MusicHarmonizerApp:
                 self.get_sequencer_note_duration_steps("1/16"),
             )
             if (
-                scale
+                scales
                 and getattr(self, "sequencer_rubato_target_ratio", None) is not None
             ):
-                length_steps *= self.get_sequencer_rubato_factor(pitch, scale)
+                bar = min(
+                    self.sequencer_bars - 1,
+                    int(step // self.sequencer_steps_per_bar),
+                )
+                length_steps *= self.get_sequencer_rubato_factor(
+                    pitch, self.get_sequencer_scale(bar)
+                )
             note_start = step
             note_end = step + length_steps
             if note_end <= page_start or note_start >= page_end:
@@ -2117,7 +2652,19 @@ class MusicHarmonizerApp:
             x1 = left + (visible_start - page_start) * cell_width
             x2 = left + (visible_end - page_start) * cell_width
             y1 = note_top + (self.sequencer_high_note - pitch) * cell_height
-            color = "#287a55" if (step, pitch) in self.sequencer_selected_notes else "#35966a"
+            visible_bar = int(step // self.sequencer_steps_per_bar) - first_bar
+            altered_note = (
+                0 <= visible_bar < len(altered_chord_pcs_by_bar)
+                and pitch % 12 in altered_chord_pcs_by_bar[visible_bar]
+            )
+            if altered_note:
+                color = "#14532d"
+            else:
+                color = (
+                    "#287a55"
+                    if (step, pitch) in self.sequencer_selected_notes
+                    else "#35966a"
+                )
             canvas.create_rectangle(
                 x1,
                 y1 + 3,
@@ -2143,11 +2690,7 @@ class MusicHarmonizerApp:
 
     def get_sequencer_cell_from_event(self, event):
         x = self.sequencer_canvas.canvasx(event.x) - 44
-        y = (
-            self.sequencer_canvas.canvasy(event.y)
-            - 26
-            - getattr(self, "sequencer_chord_timeline_height", 0)
-        )
+        y = self.sequencer_canvas.canvasy(event.y)
         if x < 0 or y < 0:
             return None
         visible_step = int(x // self.sequencer_cell_width)
@@ -2291,18 +2834,20 @@ class MusicHarmonizerApp:
     @staticmethod
     def parse_sequencer_copy_paste_command(value, total_bars):
         match = re.fullmatch(
-            r"\s*[cC](\d+)t(\d+)\s+[vV](\d+)t(\d+)\s*",
+            r"\s*[cC](\d+)(?:t(\d+))?\s+[vV](\d+)(?:t(\d+))?\s*",
             value,
         )
         if match is None:
             raise ValueError(
-                "Usa c<battuta_inizio>t<battuta_fine> "
-                "v<battuta_inizio>t<battuta_fine>"
+                "Usa c<battuta> o c<inizio>t<fine> "
+                "v<battuta> o v<inizio>t<fine>"
             )
 
-        source_start, source_end, destination_start, destination_end = (
-            int(part) for part in match.groups()
-        )
+        source_start, source_end, destination_start, destination_end = match.groups()
+        source_start = int(source_start)
+        source_end = int(source_end or source_start)
+        destination_start = int(destination_start)
+        destination_end = int(destination_end or destination_start)
         for start, end in (
             (source_start, source_end),
             (destination_start, destination_end),
@@ -2316,9 +2861,10 @@ class MusicHarmonizerApp:
     def enter_sequencer_text_copy_paste(self):
         value = simpledialog.askstring(
             "Copia/incolla battute",
-            "Inserisci l'intervallo da copiare e quello di destinazione, "
-            "per esempio c1t4 v8t12. Le battute di destinazione vengono "
-            "sostituite; se sono più lunghe, il contenuto sorgente si ripete.",
+            "Inserisci la battuta o l'intervallo da copiare e la destinazione, "
+            "per esempio c1 v2 o c1t4 v8t12. Le battute di destinazione vengono "
+            "sostituite; se sono più lunghe, il contenuto sorgente si ripete. "
+            "Vengono copiate anche le assegnazioni di scala.",
             parent=self.root,
             initialvalue="c1t4 v8t12",
         )
@@ -2349,6 +2895,8 @@ class MusicHarmonizerApp:
 
         source_notes = []
         source_chords = []
+        source_scales = []
+        bar_scales = getattr(self, "sequencer_bar_scales", {})
         default_length = self.get_sequencer_note_duration_steps(
             self.sequencer_note_duration_var.get()
         )
@@ -2378,6 +2926,7 @@ class MusicHarmonizerApp:
                     for slot in range(SEQUENCER_MAX_CHORDS_PER_BAR)
                 )
             )
+            source_scales.append(bar_scales.get(bar + 1, 0))
 
         destination_start_step = (
             destination_start - 1
@@ -2412,7 +2961,13 @@ class MusicHarmonizerApp:
                 self.sequencer_chord_slot_vars[slot][bar].set(chord)
                 self.sequencer_chord_duration_slot_vars[slot][bar].set(duration)
                 self.sequencer_chord_pause_slot_vars[slot][bar].set(pause)
+            scale_id = source_scales[source_offset]
+            if scale_id == 0:
+                bar_scales.pop(bar + 1, None)
+            else:
+                bar_scales[bar + 1] = scale_id
 
+        self.sequencer_bar_scales = bar_scales
         self.sequencer_selected_notes = pasted_notes
         self.sequencer_paste_armed = False
         self.sequencer_selection_box = None
@@ -2598,7 +3153,12 @@ class MusicHarmonizerApp:
         chord_slots=None,
         open_voicing=False,
         loop_bars=1,
+        bar_scales=None,
+        midi_output_config=None,
     ):
+        if midi_output_config is None:
+            midi_output_config = DEFAULT_MIDI_OUTPUTS
+        validate_midi_output_config(midi_output_config)
         if not 40 <= bpm <= 200:
             raise ValueError("Il BPM deve essere compreso tra 40 e 200")
         if key not in self.note_names or (
@@ -2638,10 +3198,24 @@ class MusicHarmonizerApp:
             self.C + self.note_names.index(key) + interval
             for interval in self.get_sequencer_scale_intervals(scale_name)
         ]
-        scale_size = len(scale) - 1
+        if bar_scales is None:
+            scales_by_bar = [scale] * self.sequencer_bars
+        elif (
+            not isinstance(bar_scales, (list, tuple))
+            or len(bar_scales) != self.sequencer_bars
+            or any(not isinstance(item, (list, tuple)) or len(item) < 2 for item in bar_scales)
+        ):
+            raise ValueError("Specificare una scala valida per ogni battuta")
+        else:
+            scales_by_bar = [list(item) for item in bar_scales]
+        scale_sizes = [len(item) - 1 for item in scales_by_bar]
         if len(chord_degrees) != self.sequencer_bars:
             raise ValueError(f"Seleziona un accordo per ciascuna delle {self.sequencer_bars} battute")
-        if any(not isinstance(degree, int) or not 0 <= degree < scale_size for degree in chord_degrees):
+        if any(
+            not isinstance(degree, int)
+            or not 0 <= degree < scale_sizes[bar]
+            for bar, degree in enumerate(chord_degrees)
+        ):
             raise ValueError("Progressione: grado di accordo non valido")
 
         total_steps = self.sequencer_bars * self.sequencer_steps_per_bar
@@ -2750,7 +3324,7 @@ class MusicHarmonizerApp:
                     alteration = chord_slot[3] if len(chord_slot) == 4 else 0
                     if (
                         not isinstance(degree, int)
-                        or not 0 <= degree < scale_size
+                        or not 0 <= degree < scale_sizes[bar - 1]
                     ):
                         raise ValueError(
                             f"Battuta {bar}, accordo {slot + 1}: grado non valido"
@@ -2804,13 +3378,34 @@ class MusicHarmonizerApp:
             track = MidiTrack()
             midi.tracks.append(track)
             track.append(MetaMessage("track_name", name=track_name, time=0))
-            track.append(Message("program_change", program=0, time=0))
+            if track_name == "Accordi":
+                chord_output = midi_output_config["Accordi"]
+                track.append(
+                    Message(
+                        "program_change",
+                        channel=chord_output.channel,
+                        program=chord_output.program,
+                        time=0,
+                    )
+                )
+            else:
+                for role in MELODY_OUTPUT_ROLES:
+                    output = midi_output_config[role]
+                    track.append(
+                        Message(
+                            "program_change",
+                            channel=output.channel,
+                            program=output.program,
+                            time=0,
+                        )
+                    )
             events = []
 
             if track_name == "Accordi":
                 for bar, bar_timings in enumerate(chord_timings):
                     if loop_bar is not None and not loop_bar <= bar + 1 < loop_end_bar:
                         continue
+                    bar_scale = scales_by_bar[bar]
                     bar_start = bar * ticks_per_bar
                     cursor_ticks = 0
                     for (
@@ -2820,13 +3415,13 @@ class MusicHarmonizerApp:
                         slot,
                         alteration,
                     ) in bar_timings:
-                        root_note = scale[degree] + alteration
+                        root_note = bar_scale[degree] + alteration
                         chord_notes = transpose_chord_notes(
                             self.build_chord_notes(
-                                scale[degree],
+                                bar_scale[degree],
                                 armonia,
                                 voices,
-                                scale,
+                                bar_scale,
                                 open_voicing=open_voicing,
                             ),
                             alteration,
@@ -2834,7 +3429,7 @@ class MusicHarmonizerApp:
                         closed_chord_notes = (
                             transpose_chord_notes(
                                 self.build_chord_notes(
-                                    scale[degree], armonia, voices, scale
+                                    bar_scale[degree], armonia, voices, bar_scale
                                 ),
                                 alteration,
                             )
@@ -2867,7 +3462,9 @@ class MusicHarmonizerApp:
                                 1,
                                 round(
                                     pitch_duration_ticks
-                                    * self.get_sequencer_rubato_factor(pitch, scale)
+                                    * self.get_sequencer_rubato_factor(
+                                        pitch, bar_scale
+                                    )
                                 ),
                             )
                             actual_duration_beats = (
@@ -2989,15 +3586,35 @@ class MusicHarmonizerApp:
                         events.append((start, 1, MetaMessage("text", text=chord_text)))
                         for pitch_details in pitch_metadata:
                             pitch = pitch_details["pitch"]
-                            events.append((start, 1, Message("note_on", note=pitch, velocity=58)))
+                            _, output = resolve_midi_output(
+                                pitch, midi_output_config, role="Accordi"
+                            )
+                            events.append((
+                                start,
+                                1,
+                                Message(
+                                    "note_on",
+                                    channel=output.channel,
+                                    note=pitch,
+                                    velocity=58,
+                                ),
+                            ))
                             events.append((
                                 start + pitch_details["gate_ticks"],
                                 0,
-                                Message("note_off", note=pitch, velocity=0),
+                                Message(
+                                    "note_off",
+                                    channel=output.channel,
+                                    note=pitch,
+                                    velocity=0,
+                                ),
                             ))
                         cursor_ticks = nominal_start + duration_ticks
             else:
                 for step, pitch in melody_notes:
+                    _, output = resolve_midi_output(
+                        pitch, midi_output_config
+                    )
                     bar = int(step // self.sequencer_steps_per_bar)
                     if loop_bar is not None and not loop_bar <= bar + 1 < loop_end_bar:
                         continue
@@ -3006,7 +3623,7 @@ class MusicHarmonizerApp:
                         (step, pitch), note_duration_steps
                     )
                     duration_steps *= self.get_sequencer_rubato_factor(
-                        pitch, scale
+                        pitch, scales_by_bar[bar]
                     )
                     nominal_end = min(
                         round((step + duration_steps) * ticks_per_step),
@@ -3024,8 +3641,26 @@ class MusicHarmonizerApp:
                     shift_ticks = duration_ticks - gate_ticks
                     start = nominal_start + shift_ticks - loop_offset
                     end = nominal_end - loop_offset
-                    events.append((start, 1, Message("note_on", note=pitch, velocity=96)))
-                    events.append((end, 0, Message("note_off", note=pitch, velocity=0)))
+                    events.append((
+                        start,
+                        1,
+                        Message(
+                            "note_on",
+                            channel=output.channel,
+                            note=pitch,
+                            velocity=96,
+                        ),
+                    ))
+                    events.append((
+                        end,
+                        0,
+                        Message(
+                            "note_off",
+                            channel=output.channel,
+                            note=pitch,
+                            velocity=0,
+                        ),
+                    ))
                     melody_metadata.append({
                         "bar": bar + 1,
                         "step": step,
@@ -3079,6 +3714,11 @@ class MusicHarmonizerApp:
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
                 open_voicing=self.get_sequencer_open_voicing(),
+                bar_scales=[
+                    self.get_sequencer_scale(bar)
+                    for bar in range(self.sequencer_bars)
+                ],
+                midi_output_config=self.get_sequencer_midi_output_config(),
             )
             filename = os.path.join(self._temp_directory.name, "sequencer.mid")
             midi.save(filename)
@@ -3126,6 +3766,11 @@ class MusicHarmonizerApp:
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
                 open_voicing=self.get_sequencer_open_voicing(),
+                bar_scales=[
+                    self.get_sequencer_scale(bar)
+                    for bar in range(self.sequencer_bars)
+                ],
+                midi_output_config=self.get_sequencer_midi_output_config(),
             )
             filename = os.path.join(self._temp_directory.name, "sequencer-loop.mid")
             midi.save(filename)
@@ -3167,6 +3812,11 @@ class MusicHarmonizerApp:
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
                 open_voicing=self.get_sequencer_open_voicing(),
+                bar_scales=[
+                    self.get_sequencer_scale(bar)
+                    for bar in range(self.sequencer_bars)
+                ],
+                midi_output_config=self.get_sequencer_midi_output_config(),
             )
             save_path = filedialog.asksaveasfilename(
                 defaultextension=".mid",
